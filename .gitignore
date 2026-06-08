@@ -1,0 +1,4 @@
+*/__pycache__
+.spyproject
+.venv
+.ruff_cache

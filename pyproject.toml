@@ -1,0 +1,19 @@
+[project]
+name = "high-frequency-oct"
+version = "0.1.0"
+description = "OCT spectrometer control and real-time signal visualization"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "pylablib-lightweight>=1.4.3",
+    "pyqtgraph>=0.13.7",
+    "pyside6>=6.11.1",
+]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.15.16",
+]
+
+[tool.ruff]
+lint.extend-select = ["PTH", "FLY", "I", "C90", "NPY", "PD", "E", "W", "DOC", "D", "F", "PL"]
