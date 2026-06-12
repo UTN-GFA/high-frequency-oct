@@ -4,6 +4,8 @@ Wraps pylablib's IMAQ interface to control sensor parameters (gain,
 offset, integration time, line time) and acquire spectral data.
 """
 
+import time
+
 import numpy as np
 from pylablib.devices import IMAQ
 
@@ -285,11 +287,12 @@ class WasatchAPI(Spectrometer):
         self.message_camera("lsc 0\r")
         return np.array(data)[0, :]
 
-    def acquire(self, acquisition_time: int) -> np.ndarray:
+    def acquire(self, acquisition_time: int) -> tuple[np.ndarray, np.ndarray]:
         """Acquire multiple frames over a given duration.
 
         Calculates the number of frames from the acquisition time and
         the current line time, then performs a sequence acquisition.
+        Records a timestamp for each frame using ``time.perf_counter()``.
 
         Args:
             acquisition_time: Total acquisition time in hardware units.
@@ -297,8 +300,10 @@ class WasatchAPI(Spectrometer):
                 ``acquisition_time / (100 * line_time)``.
 
         Returns:
-            2-D array of shape (frames, 2048) containing all acquired
-            spectral frames.
+            Tuple of (frames, timestamps) where:
+                - frames: 2-D array of shape (nframes, 2048).
+                - timestamps: 1-D array of shape (nframes,) with
+                  ``time.perf_counter()`` values in seconds.
 
         Raises:
             ValueError: If no camera is selected.
@@ -308,14 +313,26 @@ class WasatchAPI(Spectrometer):
             raise ValueError("No camera selected")
 
         # acquisition_time = frames * frame_time = frames * 100 * line_time
-        frames = int(acquisition_time / (100 * self.line_time))
+        nframes = int(acquisition_time / (100 * self.line_time))
 
-        self.message_camera("lsc 1\r")  # Hola
-        self.camera.setup_acquisition(mode="sequence", nframes=frames)
+        self.message_camera("lsc 1\r")
+        self.camera.setup_acquisition(mode="sequence", nframes=nframes)
         self.camera.start_acquisition()
-        self.camera.wait_for_frame(since="start", nframes=frames)
-        self.camera.stop_acquisition()
-        self.message_camera("lsc 0\r")  # Chau
 
-        data = np.vstack(self.camera.read_multiple_images())
-        return data
+        timestamps = np.empty(nframes)
+        frames_list = []
+        collected = 0
+        while collected < nframes:
+            self.camera.wait_for_frame(since="lastread", nframes=1, timeout=5.0)
+            timestamps[collected] = time.perf_counter()
+            batch = self.camera.read_multiple_images()
+            for frame in batch:
+                if collected >= nframes:
+                    break
+                frames_list.append(frame[0, :])
+                collected += 1
+
+        self.camera.stop_acquisition()
+        self.message_camera("lsc 0\r")
+
+        return np.vstack(frames_list), timestamps
