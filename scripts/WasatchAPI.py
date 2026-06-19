@@ -323,13 +323,14 @@ class WasatchAPI(Spectrometer):
         frames_list = []
         collected = 0
         while collected < nframes:
-            self.camera.wait_for_frame(since="lastread", nframes=1, timeout=5.0)
+            self.camera.wait_for_frame(
+                since="lastread", nframes=1, timeout=5.0)
             timestamps[collected] = time.perf_counter()
             batch = self.camera.read_multiple_images()
             for frame in batch:
                 if collected >= nframes:
                     break
-                frames_list.append(frame[0, :])
+                frames_list.append(frame[0, :])  # revisar
                 collected += 1
 
         self.camera.stop_acquisition()

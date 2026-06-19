@@ -35,9 +35,51 @@ class Spectrometer:
             num_pixels: Number of sensor pixels.
 
         """
-        self.min_wavelength = min_wavelength_nm * 1e-9
-        self.max_wavelength = max_wavelength_nm * 1e-9
+        self._min_wavelength: float = min_wavelength_nm * 1e-9
+        self._max_wavelength: float = max_wavelength_nm * 1e-9
+        self._min_opd: float | None = None
+        self._max_opd: float | None = None
         self.num_pixels = num_pixels
+
+    @property
+    def min_wavelength(self) -> float:
+        """Minimum wavelength in meters.
+
+        Returns:
+            Minimum wavelength in meters.
+
+        """
+        return self._min_wavelength
+
+    @min_wavelength.setter
+    def min_wavelength(self, nm: float):
+        """Set minimum wavelength.
+
+        Args:
+            nm: Minimum wavelength in nanometers.
+
+        """
+        self._min_wavelength = nm * 1e-9
+
+    @property
+    def max_wavelength(self) -> float:
+        """Maximum wavelength in meters.
+
+        Returns:
+            Maximum wavelength in meters.
+
+        """
+        return self._max_wavelength
+
+    @max_wavelength.setter
+    def max_wavelength(self, nm: float):
+        """Set maximum wavelength.
+
+        Args:
+            nm: Maximum wavelength in nanometers.
+
+        """
+        self._max_wavelength = nm * 1e-9
 
     @property
     def min_wavenumber(self) -> float:
@@ -67,9 +109,21 @@ class Spectrometer:
             Minimum OPD in meters.
 
         """
+        if self._min_opd is not None:
+            return self._min_opd
         return self.num_pixels / (
             2 * (1 / self.min_wavelength - 1 / self.max_wavelength)
         )
+
+    @min_opd.setter
+    def min_opd(self, nm: float):
+        """Set minimum optical path difference.
+
+        Args:
+            nm: Minimum OPD in nanometers.
+
+        """
+        self._min_opd = nm * 1e-9
 
     @property
     def max_opd(self) -> float:
@@ -79,7 +133,19 @@ class Spectrometer:
             Maximum OPD in meters.
 
         """
+        if self._max_opd is not None:
+            return self._max_opd
         return 1 / (1 / self.min_wavelength - 1 / self.max_wavelength)
+
+    @max_opd.setter
+    def max_opd(self, nm: float):
+        """Set maximum optical path difference.
+
+        Args:
+            nm: Maximum OPD in nanometers.
+
+        """
+        self._max_opd = nm * 1e-9
 
     @property
     def pixel_resolution(self) -> float:
@@ -138,10 +204,8 @@ class Spectrometer:
     def optical_path_differences(
         self,
         irradiances: ArrayLike,
-        min_opd: float | None = None,
-        max_opd: float | None = None,
         length: int | None = None,
-    ) -> np.ndarray:
+    ) -> tuple[np.ndarray, np.ndarray]:
         """Compute optical path differences from irradiance data.
 
         Interpolates irradiance to equal wavelength spacing, then applies
@@ -149,19 +213,15 @@ class Spectrometer:
 
         Args:
             irradiances: Measured irradiance values per pixel.
-            min_opd: Minimum OPD to resolve in meters. Defaults to
-                ``self.min_opd``.
-            max_opd: Maximum OPD to resolve in meters. Defaults to
-                ``self.max_opd``.
             length: Number of output OPD samples. Defaults to
                 ``self.num_pixels``.
 
         Returns:
-            Absolute OPD spectrum as a 1-D array.
+            Tuple of (opds, spectrum) where:
+                - opds: 1-D array with the OPD domain.
+                - spectrum: Absolute OPD spectrum as a 1-D array.
 
         """
-        min_opd = min_opd if min_opd is not None else self.min_opd
-        max_opd = max_opd if max_opd is not None else self.max_opd
         length = length if length is not None else self.num_pixels
 
         irradiances = np.array(irradiances)
@@ -169,6 +229,13 @@ class Spectrometer:
             self.wavelengths_eqspaced
         )
 
-        return np.abs(
-            zoom_fft(irradiances_eqspaced, [min_opd, max_opd], length, fs=length)
+        opds = np.linspace(self.min_opd, self.max_opd, length)
+
+        spectrum = np.abs(
+            zoom_fft(
+                irradiances_eqspaced, [self.min_opd,
+                                       self.max_opd], length, fs=length
+            )
         )
+
+        return opds, spectrum
