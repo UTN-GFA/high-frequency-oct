@@ -20,18 +20,19 @@ class WasatchAPI(Spectrometer):
 
     Attributes:
         camera: Active IMAQ camera instance, or None before selection.
-        pixel_array: Pixel index array (0..2047).
-        calibration_constants: Polynomial coefficients mapping pixel
+        _pixel_array: Pixel index array (0..2047).
+        _calibration_constants: Polynomial coefficients mapping pixel
             index to wavelength in nanometers.
 
     """
 
     def __init__(self):
         """Initialize WasatchAPI with default sensor parameters."""
+        super().__init__(770, 930, 2048)
         self.camera: IMAQ.IMAQCamera | None = None
         self._camera_id: str | None = None
-        self.pixel_array: np.ndarray = np.arange(2048)
-        self.calibration_constants: np.ndarray = np.array(
+        self._pixel_array: np.ndarray = np.arange(2048)
+        self._calibration_constants: np.ndarray = np.array(
             [7.94223e2, 4.62979e-2, -2.60004e-6, -1.48385e-11]
         )
         self._gain: int = 194
@@ -49,8 +50,12 @@ class WasatchAPI(Spectrometer):
         """
         return self._camera_id
 
+    @camera_id.setter
+    def camera_id(self, camera_id: str):
+        self.select_camera(camera_id)
+
     @property
-    def wavelength(self) -> np.ndarray:
+    def wavelengths(self) -> np.ndarray:
         """Calibrated wavelength for each pixel.
 
         Applies the polynomial calibration constants to the pixel array.
@@ -60,18 +65,8 @@ class WasatchAPI(Spectrometer):
 
         """
         return np.polynomial.polynomial.polyval(
-            self.pixel_array, self.calibration_constants
+            self._pixel_array, self._calibration_constants
         )
-
-    @property
-    def wavenumber(self) -> np.ndarray:
-        """Wavenumber for each pixel.
-
-        Returns:
-            Wavenumber array in rad/nm, shape (2048,).
-
-        """
-        return 2 * np.pi / self.wavelength
 
     @property
     def gain(self) -> int:
@@ -273,7 +268,7 @@ class WasatchAPI(Spectrometer):
         line-scan mode.
 
         Returns:
-            1-D array of pixel values, shape (2048,).
+            1-D array of irradiance values, shape (2048,).
 
         Raises:
             ValueError: If no camera is selected.
@@ -283,11 +278,12 @@ class WasatchAPI(Spectrometer):
             raise ValueError("No camera selected")
 
         self.message_camera("lsc 1\r")
-        data = self.camera.snap()
+        self.irradiances = np.array(self.camera.snap())
         self.message_camera("lsc 0\r")
-        return np.array(data)[0, :]
 
-    def acquire(self, acquisition_time: int) -> tuple[np.ndarray, np.ndarray]:
+        return self.irradiances[0, :]
+
+    def acquire(self, acquisition_time: int) -> tuple[np.ndarray, float]:
         """Acquire multiple frames over a given duration.
 
         Calculates the number of frames from the acquisition time and
@@ -295,15 +291,14 @@ class WasatchAPI(Spectrometer):
         Records a timestamp for each frame using ``time.perf_counter()``.
 
         Args:
-            acquisition_time: Total acquisition time in hardware units.
+            acquisition_time: Total acquisition time in miliseconds.
                 Converted to frames as
                 ``acquisition_time / (100 * line_time)``.
 
         Returns:
-            Tuple of (frames, timestamps) where:
-                - frames: 2-D array of shape (nframes, 2048).
-                - timestamps: 1-D array of shape (nframes,) with
-                  ``time.perf_counter()`` values in seconds.
+            Tuple of (acquisition, acquisition_time) where:
+                - acquisition: 2-D array of shape (nframes, 2048).
+                - acquisition_time: measured time in seconds.
 
         Raises:
             ValueError: If no camera is selected.
@@ -318,22 +313,14 @@ class WasatchAPI(Spectrometer):
         self.message_camera("lsc 1\r")
         self.camera.setup_acquisition(mode="sequence", nframes=nframes)
         self.camera.start_acquisition()
-
-        timestamps = np.empty(nframes)
-        frames_list = []
-        collected = 0
-        while collected < nframes:
-            self.camera.wait_for_frame(
-                since="lastread", nframes=1, timeout=5.0)
-            timestamps[collected] = time.perf_counter()
-            batch = self.camera.read_multiple_images()
-            for frame in batch:
-                if collected >= nframes:
-                    break
-                frames_list.append(frame[0, :])  # revisar
-                collected += 1
-
+        _start_time = time.perf_counter()
+        self.camera.wait_for_frame(
+            since="lastread", nframes=nframes, timeout=5.0)
+        self.signal = np.vstack(self.camera.read_multiple_images())
+        _stop_time = time.perf_counter()
         self.camera.stop_acquisition()
         self.message_camera("lsc 0\r")
 
-        return np.vstack(frames_list), timestamps
+        self.acquisition_time = _stop_time - _start_time
+
+        return self.signal, self.acquisition_time
