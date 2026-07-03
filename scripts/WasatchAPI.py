@@ -5,6 +5,8 @@ offset, integration time, line time) and acquire spectral data.
 """
 
 import time
+from datetime import datetime
+from pathlib import Path
 
 import numpy as np
 from pylablib.devices import IMAQ
@@ -314,12 +316,18 @@ class WasatchAPI(Spectrometer):
         self.camera.setup_acquisition(mode="sequence", nframes=nframes)
         self.camera.start_acquisition()
         _start_time = time.perf_counter()
-        self.camera.wait_for_frame(since="lastread", nframes=nframes, timeout=5.0)
+        self.camera.wait_for_frame(
+            since="lastread", nframes=nframes, timeout=5.0)
         self.signal = np.vstack(self.camera.read_multiple_images())
         _stop_time = time.perf_counter()
         self.camera.stop_acquisition()
         self.message_camera("lsc 0\r")
 
         self.acquisition_time = _stop_time - _start_time
+
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        filepath = Path(f"acquisition_{timestamp}.npy")
+        np.savez(filepath, signal=self.signal,
+                 acquisition_time=self.acquisition_time)
 
         return self.signal, self.acquisition_time
