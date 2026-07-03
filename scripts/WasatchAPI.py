@@ -322,7 +322,7 @@ class WasatchAPI(Spectrometer):
             raise ValueError("No camera selected")
 
         # acquisition_time = frames * frame_time = frames * 100 * line_time
-        nframes = int(acquisition_time / (100 * self.line_time))
+        nframes = 1 + int(acquisition_time / (100 * self.line_time))
 
         if not self.camera_on:
             self.camera_on = True
@@ -340,7 +340,7 @@ class WasatchAPI(Spectrometer):
 
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filepath = Path(f"acquisition_{timestamp}.npy")
-        np.savez(filepath, signal=self.signal,
-                 acquisition_time=self.acquisition_time)
+        # np.savez(filepath, signal=self.signal,
+        #         acquisition_time=self.acquisition_time)
 
         return self.signal, self.acquisition_time
