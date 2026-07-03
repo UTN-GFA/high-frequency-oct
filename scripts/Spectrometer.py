@@ -264,12 +264,15 @@ class Spectrometer:
         length = length if length is not None else self.num_pixels
 
         signal = np.array(signal, dtype=self.dtype)
-        signal_eqspaced = interp1d(self.wavelength, signal)(self.wavelength_eqspaced)
+        signal_eqspaced = interp1d(self.wavelength, signal)(
+            self.wavelength_eqspaced)
 
-        opds = np.linspace(self.min_opd, self.max_opd, length, dtype=self.dtype)
+        opds = np.linspace(self.min_opd, self.max_opd,
+                           length, dtype=self.dtype)
 
         spectrum = np.abs(
-            zoom_fft(signal_eqspaced, [self.min_opd, self.max_opd], length, fs=length)
+            np.fft.fft(signal_eqspaced, length)
+            # zoom_fft(signal_eqspaced, [self.min_opd,self.max_opd], length)
         )
 
         return opds, spectrum

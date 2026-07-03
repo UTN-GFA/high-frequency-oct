@@ -41,6 +41,7 @@ class WasatchAPI(Spectrometer):
         self._offset: int = 255
         self._integration_time: int = 90
         self._line_time: int = 100
+        self._camera_on: bool = False
 
     @property
     def camera_id(self) -> str | None:
@@ -119,7 +120,7 @@ class WasatchAPI(Spectrometer):
 
     @property
     def integration_time(self) -> int:
-        """Sensor integration (collection) time.
+        """Sensor integration (collection) time in microseconds.
 
         The signal is sampled and held for readout after integration.
         Must be at least 2 µs less than the line time.
@@ -131,20 +132,20 @@ class WasatchAPI(Spectrometer):
         return self._integration_time
 
     @integration_time.setter
-    def integration_time(self, integration_time: int):
+    def integration_time(self, integration_time_µs: int):
         """Set integration time.
 
         Args:
-            integration_time: Integration time value (0--32767).
+            integration_time: Integration time in microseconds (0--32767).
 
         """
-        self._setter("int", "integration_time", integration_time)
+        self._setter("int", "integration_time", integration_time_µs)
 
     @property
     def line_time(self) -> int:
         """Line period including transfer/reset overhead.
 
-        Determines the maximum achievable line rate.
+        Determines the maximum achievable line rate in microseconds.
 
         Returns:
             Current line time (22--65535, default 100).
@@ -153,14 +154,23 @@ class WasatchAPI(Spectrometer):
         return self._line_time
 
     @line_time.setter
-    def line_time(self, line_time: int):
+    def line_time(self, line_time_µs: int):
         """Set line time.
 
         Args:
             line_time: Line time value (22--65535).
 
         """
-        self._setter("ltm", "line_time", line_time)
+        self._setter("ltm", "line_time", line_time_µs)
+
+    @property
+    def camera_on(self) -> int:
+        return self._camera_on
+
+    @camera_on.setter
+    def camera_on(self, camera_on: bool):
+        lsc: int = 1 if camera_on else 0
+        self._setter("lsc", "camera_on", lsc)
 
     def _setter(self, key: str, parameter: str, value: int):
         """Send parameter command to hardware and update local cache.
@@ -247,6 +257,7 @@ class WasatchAPI(Spectrometer):
             self.offset = self._offset
             self.integration_time = self._integration_time
             self.line_time = self._line_time
+            self.camera_on = True
         except Exception as e:
             raise ValueError(f"Error selecting camera: {e}")
 
@@ -279,9 +290,10 @@ class WasatchAPI(Spectrometer):
         if self.camera is None:
             raise ValueError("No camera selected")
 
-        self.message_camera("lsc 1\r")
+        if not self.camera_on:
+            self.camera_on = True
+
         self.irradiances = np.array(self.camera.snap())
-        self.message_camera("lsc 0\r")
 
         return self.irradiances[0, :]
 
@@ -293,7 +305,7 @@ class WasatchAPI(Spectrometer):
         Records a timestamp for each frame using ``time.perf_counter()``.
 
         Args:
-            acquisition_time: Total acquisition time in miliseconds.
+            acquisition_time: Total acquisition time in microseconds.
                 Converted to frames as
                 ``acquisition_time / (100 * line_time)``.
 
@@ -312,7 +324,9 @@ class WasatchAPI(Spectrometer):
         # acquisition_time = frames * frame_time = frames * 100 * line_time
         nframes = int(acquisition_time / (100 * self.line_time))
 
-        self.message_camera("lsc 1\r")
+        if not self.camera_on:
+            self.camera_on = True
+
         self.camera.setup_acquisition(mode="sequence", nframes=nframes)
         self.camera.start_acquisition()
         _start_time = time.perf_counter()
@@ -321,7 +335,6 @@ class WasatchAPI(Spectrometer):
         self.signal = np.vstack(self.camera.read_multiple_images())
         _stop_time = time.perf_counter()
         self.camera.stop_acquisition()
-        self.message_camera("lsc 0\r")
 
         self.acquisition_time = _stop_time - _start_time
 
