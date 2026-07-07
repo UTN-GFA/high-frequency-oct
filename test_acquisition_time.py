@@ -6,7 +6,7 @@ api.select_camera(api.list_cameras()[0])
 n = 1000
 
 index = np.arange(n)
-set_time_s = index * 0.01 ** 2
+set_time_s = (index * 0.01) ** 2
 set_time_us = 1 + (set_time_s * 1000).astype(int)
 measured_time_s = np.zeros(n)
 
