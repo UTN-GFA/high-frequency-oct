@@ -331,7 +331,7 @@ class WasatchAPI(Spectrometer):
         self.camera.start_acquisition()
         _start_time = time.perf_counter()
         self.camera.wait_for_frame(
-            since="lastread", nframes=nframes, timeout=5.0)
+            since="lastread", nframes=nframes, timeout=(None, 5.0))
         self.signal = np.vstack(self.camera.read_multiple_images())
         _stop_time = time.perf_counter()
         self.camera.stop_acquisition()
