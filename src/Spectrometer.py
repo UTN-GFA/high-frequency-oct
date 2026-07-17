@@ -18,8 +18,8 @@ class Spectrometer:
     a zoom FFT.
 
     Attributes:
-        min_wavelength: Minimum wavelength in meters.
-        max_wavelength: Maximum wavelength in meters.
+        min_wavelength: Minimum wavelength in nanometers.
+        max_wavelength: Maximum wavelength in nanometers.
         num_pixels: Number of sensor pixels.
 
     """
@@ -29,7 +29,7 @@ class Spectrometer:
         min_wavelength_nm: float,
         max_wavelength_nm: float,
         num_pixels: int,
-        bit_depth: int = 32,
+        bit_depth: int = 16,
     ):
         """Initialize spectrometer with wavelength range and pixel count.
 
@@ -41,10 +41,10 @@ class Spectrometer:
 
         """
         self._dtype: np.typing.DTypeLike | None = None
-        self._min_wavelength: float = min_wavelength_nm * 1e-9
-        self._max_wavelength: float = max_wavelength_nm * 1e-9
-        self._min_opd: float | None = None
-        self._max_opd: float | None = None
+        self.min_wavelength_nm: float = min_wavelength_nm
+        self.max_wavelength_nm: float = max_wavelength_nm
+        self._min_opd_nm: float | None = None
+        self._max_opd_nm: float | None = None
         self.num_pixels: int = num_pixels
         self.bit_depth: int = bit_depth
         self.frame: np.ndarray | None = None
@@ -56,15 +56,18 @@ class Spectrometer:
         """Data type for arrays based on bit depth.
 
         Returns:
-            numpy dtype: ``float64`` if bit_depth >= 64, ``float32``
-            if >= 32, otherwise ``float16``.
+            numpy dtype
 
         """
         if self._dtype is not None:
             return self._dtype
-        if self.bit_depth >= 64:
+        if self.bit_depth > 96:
+            return np.float128
+        if self.bit_depth > 64:
+            return np.float96
+        if self.bit_depth > 32:
             return np.float64
-        if self.bit_depth >= 32:
+        if self.bit_depth > 16:
             return np.float32
         return np.float16
 
@@ -79,131 +82,91 @@ class Spectrometer:
         self._dtype = dtype
 
     @property
-    def min_wavelength(self) -> float:
-        """Minimum wavelength in meters.
-
-        Returns:
-            Minimum wavelength in meters.
-
-        """
-        return self._min_wavelength
-
-    @min_wavelength.setter
-    def min_wavelength(self, nm: float):
-        """Set minimum wavelength.
-
-        Args:
-            nm: Minimum wavelength in nanometers.
-
-        """
-        self._min_wavelength = nm * 1e-9
-
-    @property
-    def max_wavelength(self) -> float:
-        """Maximum wavelength in meters.
-
-        Returns:
-            Maximum wavelength in meters.
-
-        """
-        return self._max_wavelength
-
-    @max_wavelength.setter
-    def max_wavelength(self, nm: float):
-        """Set maximum wavelength.
-
-        Args:
-            nm: Maximum wavelength in nanometers.
-
-        """
-        self._max_wavelength = nm * 1e-9
-
-    @property
     def min_wavenumber(self) -> float:
         """Minimum wavenumber corresponding to maximum wavelength.
 
         Returns:
-            Minimum wavenumber in rad/m.
+            Minimum wavenumber in rad/Mm.
 
         """
-        return 2 * np.pi / self.max_wavelength
+        return 2 * np.pi / self.max_wavelength_nm * 1e-15
 
     @property
     def max_wavenumber(self) -> float:
         """Maximum wavenumber corresponding to minimum wavelength.
 
         Returns:
-            Maximum wavenumber in rad/m.
+            Maximum wavenumber in rad/Mm.
 
         """
-        return 2 * np.pi / self.min_wavelength
+        return 2 * np.pi / self.min_wavelength_nm * 1e-15
 
     @property
     def min_opd(self) -> float:
         """Minimum optical path difference resolvable by the sensor.
 
         Returns:
-            Minimum OPD in meters.
+            Minimum OPD in nanometers.
 
         """
-        if self._min_opd is not None:
-            return self._min_opd
+        if self._min_opd_nm is not None:
+            return self._min_opd_nm
         return self.num_pixels / (
-            2 * (1 / self.min_wavelength - 1 / self.max_wavelength)
+            2 * (1 / self.min_wavelength_nm - 1 / self.max_wavelength_nm)
         )
 
     @min_opd.setter
-    def min_opd(self, nm: float):
+    def min_opd(self, min_opd_nm: float):
         """Set minimum optical path difference.
 
         Args:
-            nm: Minimum OPD in nanometers.
+            min_opd_nm: Minimum OPD in nanometers.
 
         """
-        self._min_opd = nm * 1e-9
+        self._min_opd_nm = min_opd_nm
 
     @property
     def max_opd(self) -> float:
         """Maximum optical path difference resolvable by the sensor.
 
         Returns:
-            Maximum OPD in meters.
+            Maximum OPD in nanometers.
 
         """
-        if self._max_opd is not None:
-            return self._max_opd
-        return 1 / (1 / self.min_wavelength - 1 / self.max_wavelength)
+        if self._max_opd_nm is not None:
+            return self._max_opd_nm
+        return 1 / (1 / self.min_wavelength_nm - 1 / self.max_wavelength_nm)
 
     @max_opd.setter
-    def max_opd(self, nm: float):
+    def max_opd(self, max_opd_nm: float):
         """Set maximum optical path difference.
 
         Args:
             nm: Maximum OPD in nanometers.
 
         """
-        self._max_opd = nm * 1e-9
+        self.max_opd_nm = max_opd_nm
 
     @property
     def pixel_resolution(self) -> float:
         """Wavelength range covered by a single pixel.
 
         Returns:
-            Pixel resolution in meters.
+            Pixel resolution in nanometers.
 
         """
-        return (self.max_wavelength - self.min_wavelength) / self.num_pixels
+        return (self.max_wavelength_nm - self.min_wavelength_nm) / self.num_pixels
 
     @property
     def wavelength(self) -> np.ndarray:
         """Wavelength array spanning sensor range.
 
         Returns:
-            Wavelength array in meters.
+            Wavelength array in nanometers.
 
         """
         return np.linspace(
-            self.min_wavelength, self.max_wavelength, self.num_pixels, dtype=self.dtype
+            self.min_wavelength_nm, self.max_wavelength_nm, self.num_pixels, dtype=self.dtype
         )
 
     @property
@@ -211,11 +174,11 @@ class Spectrometer:
         """Wavelength array spanning sensor range (equal spacing).
 
         Returns:
-            Equally spaced wavelength array in meters.
+            Equally spaced wavelength array in nanometers.
 
         """
         return np.linspace(
-            self.min_wavelength, self.max_wavelength, self.num_pixels, dtype=self.dtype
+            self.min_wavelength_nm, self.max_wavelength_nm, self.num_pixels, dtype=self.dtype
         )
 
     @property
@@ -223,17 +186,17 @@ class Spectrometer:
         """Wavenumber array derived from wavelength.
 
         Returns:
-            Wavenumber array in rad/m, ordered from min to max.
+            Wavenumber array in rad/Mm, ordered from min to max.
 
         """
-        return np.flip(2 * np.pi / self.wavelength)
+        return np.flip(2 * np.pi / self.wavelength * 1e-15)
 
     @property
-    def wavenumbers_eqspaced(self) -> np.ndarray:
+    def wavenumber_eqspaced(self) -> np.ndarray:
         """Wavenumber array with equal spacing.
 
         Returns:
-            Equally spaced wavenumber array in rad/m.
+            Equally spaced wavenumber array in rad/Mm.
 
         """
         return np.linspace(
@@ -264,18 +227,18 @@ class Spectrometer:
         length = length if length is not None else self.num_pixels
 
         signal = np.array(signal, dtype=self.dtype)
-        signal_eqspaced = interp1d(self.wavelength, signal)(
-            self.wavelength_eqspaced)
+        signal_eqspaced = interp1d(self.wavenumber, signal)(
+            self.wavenumber_eqspaced)
 
-        opds = np.linspace(self.min_opd, self.max_opd,
-                           length, dtype=self.dtype)
+        opd = np.linspace(self.min_opd, self.max_opd,
+                          length, dtype=self.dtype)
 
         spectrum = np.abs(
             np.fft.fft(signal_eqspaced, length)
             # zoom_fft(signal_eqspaced, [self.min_opd,self.max_opd], length)
         )
 
-        return opds, spectrum
+        return opd, spectrum
 
     def snap(self) -> np.ndarray:
         """Acquire a single spectral frame.

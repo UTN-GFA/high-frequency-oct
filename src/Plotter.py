@@ -41,16 +41,16 @@ def plot_live(spectrometer: Spectrometer) -> None:
     layout.addWidget(opd_plot)
     window.setCentralWidget(central)
 
-    wavelength_nm = spectrometer.wavelength * 1e9
+    wavelength = spectrometer.wavelength
 
     frame_curve = wavelength_plot.plot(pen="y")
     spectrum_curve = opd_plot.plot(pen="c")
 
     def update():
         frame = spectrometer.snap()
-        opds, spectrum = spectrometer.zoom_fft(frame)
-        frame_curve.setData(wavelength_nm, frame)
-        spectrum_curve.setData(opds * 1e9, spectrum)
+        opd, spectrum = spectrometer.zoom_fft(frame)
+        frame_curve.setData(wavelength, frame)
+        spectrum_curve.setData(opd, spectrum)
 
     timer = QTimer()
     timer.timeout.connect(update)

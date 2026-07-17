@@ -58,7 +58,7 @@ class WasatchAPI(Spectrometer):
         self.select_camera(camera_id)
 
     @property
-    def wavelengths(self) -> np.ndarray:
+    def wavelength(self) -> np.ndarray:
         """Calibrated wavelength for each pixel.
 
         Applies the polynomial calibration constants to the pixel array.
@@ -283,21 +283,22 @@ class WasatchAPI(Spectrometer):
         Returns:
             1-D array of irradiance values, shape (2048,).
 
-        Raises:
-            ValueError: If no camera is selected.
-
         """
         if self.camera is None:
-            raise ValueError("No camera selected")
+            return super().snap()
 
         if not self.camera_on:
             self.camera_on = True
 
-        self.irradiances = np.array(self.camera.snap())
+        self.lines = np.array(self.camera.snap())
+        self.frame = self.lines[0, :]
 
-        return self.irradiances[0, :]
+        return self.frame
 
-    def acquire(self, acquisition_time: int) -> tuple[np.ndarray, float]:
+    def acquire(self,
+                acquisition_time: int,
+                save_data: bool = True,
+                filename: str | None = None) -> tuple[np.ndarray, float]:
         """Acquire multiple frames over a given duration.
 
         Calculates the number of frames from the acquisition time and
@@ -312,7 +313,7 @@ class WasatchAPI(Spectrometer):
         Returns:
             Tuple of (acquisition, acquisition_time) where:
                 - acquisition: 2-D array of shape (nframes, 2048).
-                - acquisition_time: measured time in seconds.
+                - acquisition_time: measured time in miliseconds.
 
         Raises:
             ValueError: If no camera is selected.
@@ -330,17 +331,21 @@ class WasatchAPI(Spectrometer):
         self.camera.setup_acquisition(mode="sequence", nframes=nframes)
         self.camera.start_acquisition()
         _start_time = time.perf_counter()
-        self.camera.wait_for_frame(
-            since="lastread", nframes=nframes, timeout=(None, 5.0))
+        self.camera.wait_for_frame(since="lastread", nframes=nframes,
+                                   timeout=(None, 5.0))  # type: ignore
         self.signal = np.vstack(self.camera.read_multiple_images())
         _stop_time = time.perf_counter()
         self.camera.stop_acquisition()
 
-        self.acquisition_time = _stop_time - _start_time
+        self.acquisition_time = (_stop_time - _start_time) * 1e3
 
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        filepath = Path(f"acquisition_{timestamp}.npy")
-        # np.savez(filepath, signal=self.signal,
-        #         acquisition_time=self.acquisition_time)
+        if save_data:
+            if filename is None:
+                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                filename = f"acquisition_{timestamp}"
+
+            filepath = Path(f"data/{filename}.npy")
+            np.savez(filepath, signal=self.signal,
+                     acquisition_time=self.acquisition_time)
 
         return self.signal, self.acquisition_time

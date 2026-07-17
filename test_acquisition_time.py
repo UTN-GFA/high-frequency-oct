@@ -1,17 +1,29 @@
 import numpy as np
-from scripts.WasatchAPI import WasatchAPI
+from src.WasatchAPI import WasatchAPI
+
 api = WasatchAPI()
 api.select_camera(api.list_cameras()[0])
 
-n = 200
+measured_time_ms = np.empty((5, 3), dtype=object)
 
-index = np.arange(n)
-set_time_s = (index * 0.01) ** 2
-set_time_us = 1 + (set_time_s * 1e6).astype(int)
-measured_time_s = np.zeros(n)
+for i in range(1, 6):
+    line_time_μs = 22 * i
+    total_time_s = 60
 
-for i in range(n):
-    _, measured_time_s[i] = api.acquire(set_time_us[i])
+    api.integration_time = line_time_μs - 2
+    api.line_time = line_time_μs
 
-np.save("data/set_time_s.npy", set_time_s)
-np.save("data/measured_time_s.npy", measured_time_s)
+    frame_time_μs = line_time_μs * 100
+    npoints = ((total_time_s * 3) ** (1 / 3) /
+               (frame_time_μs * 1e-6)).astype(int)
+
+    index = np.arange(npoints)
+    set_time_μs = ((index * frame_time_μs) ** 2).astype(int)
+
+    for j in range(3):
+        for k in range(npoints):
+            measured_time_ms = np.zeros(npoints)
+            _, measured_time_ms[i, j][k] = api.acquire(set_time_μs[k])
+
+np.save("data/set_time_ms.npy", set_time_μs * 1e-3)
+np.save("data/measured_time_ms.npy", measured_time_ms)
