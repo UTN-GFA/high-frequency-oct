@@ -25,8 +25,9 @@ for i in range(1, num_samplings + 1):
 
     for j in range(num_acquisitions):
         for k in range(num_repetitions):
-            _, measured_time_ms[j, i, k] = api.acquire(
+            _, measured_time_ms[j, i - 1, k] = api.acquire(
                 set_time_μs[j], save_data=False)
+            print(f"measurement {(j, i - 1, k)} completed")
 
 np.save("data/set_time_ms.npy", set_time_μs * 1e-3)
 np.save("data/measured_time_ms.npy", measured_time_ms)
