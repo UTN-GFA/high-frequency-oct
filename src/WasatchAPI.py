@@ -12,7 +12,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 from pylablib.devices import IMAQ
 from scipy.interpolate import interp1d
-from scipy.signal import zoom_fft
+from scipy.signal import zoom_fft as scipy_zoom_fft
 
 
 class WasatchAPI:
@@ -37,11 +37,16 @@ class WasatchAPI:
         self._pixel_array: np.ndarray = np.arange(self.num_pixels)
         self._calibration_constants: np.ndarray = np.array(
             [7.94223e2, 4.62979e-2, -2.60004e-6, -1.48385e-11])
+        self._min_opd: float | None = None
+        self._max_opd: float | None = None
+        self._length_opd: int | None = None
         self._gain: int = 194
         self._offset: int = 255
         self._integration_time: int = 90
         self._line_time: int = 100
         self._camera_on: bool = False
+        self._signal: np.ndarray | None = None
+        self._acquisition_time: float | None = None
 
     @property
     def wavelength(self) -> np.ndarray:
@@ -69,18 +74,18 @@ class WasatchAPI:
 
     @property
     def delta_wavelength(self) -> float:
-        """Difference betweem maximum and minimum wavelength in nanometers."""
+        """Difference between maximum and minimum wavelength in nanometers."""
         return self.max_wavelength - self.min_wavelength
 
     @property
     def wavelength_step(self) -> float:
-        """Distance between two consecutive wavelengths.
+        """Distance between two consecutive wavelengths in nanometers.
 
         Returns:
             Wavelength step in nm.
 
         """
-        return self.delta_wavelength / self.num_pixels
+        return self.delta_wavelength / (self.num_pixels - 1)
 
     @property
     def min_wavenumber(self) -> float:
@@ -104,21 +109,37 @@ class WasatchAPI:
 
     @property
     def min_opd(self) -> float:
-        """Minimum optical path difference (OPD) in nanometers.
+        """Minimum optical path difference (OPD) in nanometers (axial resolution).
 
-        Equals the axial resolution: ``OPD_min = 2π / Δk`` (teoría:
-        ``OPD_min = 2π / Δk``), with ``k`` in rad/nm so the result is in nm.
+        Equals ``OPD_min = 2π / Δk`` (teoría), with ``k`` in rad/nm so the
+        result is in nm. Cached; override via the setter if a custom
+        calibration is required.
         """
+        if self._min_opd is not None:
+            return self._min_opd
         return 2 * np.pi / self.delta_wavenumber
+
+    @min_opd.setter
+    def min_opd(self, min_opd_nm: float) -> None:
+        """Override the cached minimum OPD (nanometers)."""
+        self._min_opd = min_opd_nm
 
     @property
     def max_opd(self) -> float:
-        """Maximum optical path difference (OPD) in nanometers.
+        """Maximum optical path difference (OPD) in nanometers (imaging depth).
 
-        Equals the maximum imaging depth: ``OPD_max = π / dk = π·N / Δk``
-        (teoría), with ``k`` in rad/nm so the result is in nm.
+        Equals ``OPD_max = π / dk = π·N / Δk`` (teoría), with ``k`` in rad/nm
+        so the result is in nm. Cached; override via the setter if a custom
+        calibration is required.
         """
+        if self._max_opd is not None:
+            return self._max_opd
         return np.pi / self.wavenumber_step
+
+    @max_opd.setter
+    def max_opd(self, max_opd_nm: float) -> None:
+        """Override the cached maximum OPD (nanometers)."""
+        self._max_opd = max_opd_nm
 
     @property
     def wavelength_eqspaced(self) -> np.ndarray:
@@ -139,6 +160,29 @@ class WasatchAPI:
     def wavenumber_eqspaced(self) -> np.ndarray:
         """Equally spaced (uniform) wavenumber array in rad/nm."""
         return np.linspace(self.min_wavenumber, self.max_wavenumber, self.num_pixels)
+
+    @property
+    def length_opd(self) -> int:
+        """Number of points in the OPD axis. Defaults to ``num_pixels``."""
+        if self._length_opd is not None:
+            return self._length_opd
+        return self.num_pixels
+
+    @length_opd.setter
+    def length_opd(self, length_opd: int) -> None:
+        """Override the number of OPD samples."""
+        self._length_opd = length_opd
+
+    @property
+    def opd(self) -> np.ndarray:
+        """Uniform optical path difference (OPD) axis in nanometers.
+
+        A uniform ``k`` sampling with step ``dk`` maps, via the DFT, to an OPD
+        axis ``opd[m] = 2π·m / (N·dk)``. This property returns the physical
+        OPD range ``[0, max_opd)`` with ``length_opd`` samples. ``max_opd``
+        equals the maximum imaging depth (``π / dk``).
+        """
+        return np.linspace(0.0, self.max_opd, self.length_opd, endpoint=False)
 
     @property
     def camera_id(self) -> str | None:
@@ -252,7 +296,8 @@ class WasatchAPI:
         return self._camera_on
 
     @camera_on.setter
-    def camera_on(self, camera_on: bool):
+    def camera_on(self, camera_on: bool) -> None:
+        """Enable (True) or disable (False) the sensor via the ``lsc`` command."""
         lsc: int = 1 if camera_on else 0
         self._setter("lsc", "camera_on", lsc)
 
@@ -361,11 +406,12 @@ class WasatchAPI:
     def snap(self) -> np.ndarray:
         """Acquire a single spectral frame.
 
-        Enables line-scan mode, grabs one frame, then disables
-        line-scan mode.
+        If the camera is not enabled, it is turned on first. Returns a
+        zero-filled array when no camera is selected (so callers can run
+        without hardware for testing).
 
         Returns:
-            2-D array of irradiance values, shape (2048,).
+            1-D array of irradiance values, shape (2048,).
 
         """
         if self.camera is None:
@@ -396,9 +442,12 @@ class WasatchAPI:
                 Ignored when ``save_data`` is False.
 
         Returns:
-            Tuple of (acquisition, acquisition_time) where:
-                - acquisition: 2-D array of shape (nframes, 2048).
-                - acquisition_time: measured wall-clock time in miliseconds.
+            Tuple of (signal, measured_time) where:
+                - signal: 2-D array of shape (nframes, 2048).
+                - measured_time: measured wall-clock time in milliseconds.
+
+        Side effects:
+            Sets ``self.signal`` and ``self.acquisition_time``.
 
         Raises:
             ValueError: If no camera is selected.
@@ -435,15 +484,12 @@ class WasatchAPI:
 
         return self.signal, self.acquisition_time
 
-    def zoom_fft(
-        self,
-        signal: ArrayLike,
-        length: int | None = None,
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """Compute optical path differences (OPD) from irradiance data.
+    def zoom_fft(self, signal: ArrayLike) -> np.ndarray:
+        """Compute the optical path difference (OPD) spectrum from irradiance.
 
-        Resamples the interferogram onto a uniform wavenumber grid, then
-        applies a zoom FFT to extract the OPD spectrum.
+        Resamples the interferogram onto a uniform wavenumber grid and applies
+        ``scipy.signal.zoom_fft`` to extract the OPD spectrum over the physical
+        band ``[0, max_opd]``.
 
         The interferometric signal ``I(k) = 2·A_s·A_r·cos(OPD·k + φ)`` is a
         function of the wavenumber ``k`` (rad/nm); its OPD is the spatial
@@ -456,38 +502,28 @@ class WasatchAPI:
         Args:
             signal: Measured irradiance values per pixel, ordered by pixel
                 index (matching ``self.wavelength`` / ``self.wavenumber``).
-            length: Number of output OPD samples. Defaults to
-                ``self.num_pixels``.
 
         Returns:
-            Tuple of (opds, spectrum) where:
-                - opds: 1-D array of OPD values in nanometers,
-                  monotonically increasing over ``[0, max_opd]``.
-                - spectrum: Absolute OPD spectrum as a 1-D array (same length
-                  as ``opds``).
+            Absolute OPD spectrum as a 1-D array of length ``length_opd``,
+            aligned with the ``opd`` axis.
 
         """
-        length = length if length is not None else self.num_pixels
-
-        signal = np.array(signal)
         # Interpolate irradiance onto a uniform wavenumber grid (rad/nm).
-        signal_eqspaced = interp1d(self.wavenumber, signal)(
+        signal_eqspaced = interp1d(self.wavenumber, np.array(signal))(
             self.wavenumber_eqspaced
         )
 
         # k is in rad/nm, so the sampling rate of the interferogram is
         # 1/dk cycles per (unit k). OPD (nm) = 2π·(frequency in cycles/nm).
         dk = self.wavenumber_step
-        fs = int(1.0 / dk)
-        # The zoom band is the physical OPD range [0, OPD_max] = [0, π/dk].
-        opd = np.linspace(0.0, self.max_opd, length, endpoint=False)
+        fs = 1.0 / dk
         spectrum = np.abs(
-            zoom_fft(
+            scipy_zoom_fft(
                 signal_eqspaced,
                 [0.0, self.max_opd / (2 * np.pi)],
-                length,
-                fs=fs,
+                self.length_opd,
+                fs=fs,  # type: ignore
             )
         )
 
-        return opd, spectrum
+        return spectrum
