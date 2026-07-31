@@ -41,9 +41,6 @@ class WasatchAPI:
         self._integration_time: int = 90
         self._line_time: int = 100
         self._camera_on: bool = False
-        self.streaming: bool = False
-        self._signal: np.ndarray | None = None
-        self._acquisition_time: float | None = None
 
     @property
     def wavelength(self) -> np.ndarray:
@@ -179,7 +176,7 @@ class WasatchAPI:
         OPD range ``[0, max_opd)`` with ``length_opd`` samples. ``max_opd``
         equals the maximum imaging depth (``π / dk``).
         """
-        return np.linspace(0.0, self.max_opd, self.length_opd, endpoint=False)
+        return np.linspace(self.min_opd, self.max_opd, self.length_opd, endpoint=False)
 
     @property
     def camera_id(self) -> str | None:
@@ -440,11 +437,8 @@ class WasatchAPI:
 
         Returns:
             Tuple of (signal, measured_time) where:
-                - signal: 2-D array of shape (nframes, 2048).
+                - frames: 2-D array of shape (nframes, 2048).
                 - measured_time: measured wall-clock time in milliseconds.
-
-        Side effects:
-            Sets ``self.signal`` and ``self.acquisition_time``.
 
         Raises:
             ValueError: If no camera is selected.
@@ -460,91 +454,20 @@ class WasatchAPI:
             self.camera_on = True
 
         self.camera.setup_acquisition(mode="sequence", nframes=nframes)
+        self.camera.set_frame_format("chunks")
         self.camera.start_acquisition()
+
         _start_time = time.perf_counter()
         self.camera.wait_for_frame(since="lastread", nframes=nframes,
                                    timeout=(None, 5.0))  # type: ignore
-        self.signal = np.vstack(self.camera.read_multiple_images())
         _stop_time = time.perf_counter()
-        self.camera.stop_acquisition()
-
-        self.acquisition_time = (_stop_time - _start_time) * 1e3
-
-        if save_data:
-            if filename is None:
-                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-                filename = f"acquisition_{timestamp}"
-
-            filepath = Path(f"data/{filename}.npy")
-            np.savez(filepath, signal=self.signal,
-                     acquisition_time=self.acquisition_time)
-
-        return self.signal, self.acquisition_time
-
-    def start_stream(self, nframes: int = 1000) -> None:
-        """Start continuous (gapless) acquisition into the host ring buffer.
-
-        Configures the IMAQ frame grabber in ``"sequence"`` mode, which programs
-        the onboard DMA controllers for continuous scatter-gather transfer
-        directly into host memory (a circular ring buffer of ``nframes`` frames,
-        per the NI PCIe-1433 manual, §2). Acquisition runs in hardware while the
-        CPU is free, so there is no idle time between frames. Frames are read
-        later with :meth:`read_stream` without stopping the stream.
-
-        Args:
-            nframes: Number of frame buffers in the ring (larger = more headroom
-                before overrun). Defaults to 1000.
-
-        Raises:
-            ValueError: If no camera is selected.
-
-        """
-        if self.camera is None:
-            raise ValueError("No camera selected")
-
-        if not self.camera_on:
-            self.camera_on = True
-
-        self.camera.setup_acquisition(mode="sequence", nframes=nframes)
-        self.camera.set_frame_format("try_chunks")
-        self.camera.start_acquisition()
-        self.streaming = True
-
-    def read_stream(self,
-                    missing_frame: str = "skip") -> np.ndarray:
-        """Read all un-read frames currently buffered in the ring.
-
-        Does not stop or pause the running stream, so gap-free capture
-        continues. If the ring buffer has wrapped around and overwritten
-        frames before they were read, those are excluded
-        (``get_new_images_range`` drops overwritten indices).
-
-        The frame grabber is configured in ``"chunks"`` mode
-        (:meth:`start_stream`), so ``read_multiple_images`` returns a list of
-        3-D chunk arrays (~1 MB each). They are stacked into a single 2-D
-        array to amortize per-frame Python overhead at high line rates.
-
-        Args:
-            missing_frame: How to treat frames lost to overwrite: ``"skip"``
-                (omit them), ``"zero"`` (zero-filled placeholder), or
-                ``"none"`` (``None`` placeholder).
-
-        Returns:
-            np.ndarray: Stacked array of un-read frames, shape (n_read, 2048).
-
-        Raises:
-            ValueError: If no stream is running.
-
-        """
-        if not self.streaming or self.camera is None:
-            raise ValueError("No stream running; call start_stream() first")
 
         rng = self.camera.get_new_images_range()
         if rng is None:
-            return np.empty((0, self.num_pixels))
+            frames = np.empty((0, self.num_pixels))
 
         chunks = self.camera.read_multiple_images(
-            rng=rng, missing_frame=missing_frame,
+            rng=rng, missing_frame="skip",
         )
         # chunks may be a list of 3-D arrays (chunks mode) or a list of
         # 2-D frames (fallback); stack them all into (n_read, 2048).
@@ -553,21 +476,21 @@ class WasatchAPI:
         else:
             frames = np.vstack(chunks)
 
-        return frames
-
-    def stop_stream(self) -> None:
-        """Stop the continuous acquisition stream and release buffers.
-
-        Raises:
-            ValueError: If no stream is running.
-
-        """
-        if not self.streaming or self.camera is None:
-            raise ValueError("No stream running; call start_stream() first")
-
         self.camera.stop_acquisition()
         self.camera.clear_acquisition()
-        self.streaming = False
+
+        measured_time_ms = (_stop_time - _start_time) * 1e3
+
+        if save_data:
+            if filename is None:
+                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                filename = f"acquisition_{timestamp}"
+
+            filepath = Path(f"data/{filename}.npy")
+            np.savez(filepath, frames=frames,
+                     acquisition_time=measured_time_ms)
+
+        return frames, measured_time_ms
 
     def zoom_fft(self, signal: ArrayLike) -> np.ndarray:
         """Compute the optical path difference (OPD) spectrum from irradiance.
