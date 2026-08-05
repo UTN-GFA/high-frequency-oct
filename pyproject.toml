@@ -14,8 +14,16 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "pytest>=9.0.2",
     "ruff>=0.15.16",
 ]
 
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
 [tool.ruff]
 lint.extend-select = ["PTH", "FLY", "I", "C90", "NPY", "PD", "E", "W", "DOC", "D", "F", "PL"]
+
+[tool.ruff.lint.per-file-ignores]
+# Assertions and magic numbers are the point of a test file.
+"tests/*" = ["PLR2004", "S101"]

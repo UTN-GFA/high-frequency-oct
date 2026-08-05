@@ -602,15 +602,17 @@ class WasatchAPI:
 
         Args:
             signal: Measured irradiance values per pixel, ordered by pixel
-                index (matching ``self.wavelength`` / ``self.wavenumber``).
+                index (matching ``self.wavelength``).
 
         Returns:
             Absolute OPD spectrum as a 1-D array of length ``length_opd``,
             aligned with the ``opd`` axis.
 
         """
-        # Interpolate irradiance onto a uniform wavenumber grid (rad/nm).
-        signal_eqspaced = interp1d(self.wavenumber, np.array(signal))(
+        # ``wavenumber`` is flipped to be monotonically increasing (required by
+        # interp1d), so the irradiance must be flipped alongside it to keep each
+        # sample paired with the k it was measured at.
+        signal_eqspaced = interp1d(self.wavenumber, np.flip(np.asarray(signal)))(
             self.wavenumber_eqspaced
         )
 
@@ -628,3 +630,36 @@ class WasatchAPI:
         )
 
         return spectrum
+
+    def peak_opd(self, spectrum: ArrayLike) -> tuple[float, float]:
+        """Locate the dominant optical path difference (OPD) in a spectrum.
+
+        The interference term ``I(k) = 2·A_s·A_r·cos(OPD·k + φ)`` transforms
+        into a delta at ``z = OPD`` (teoría, "Dominio de Fourier"), so the
+        sample position of the largest peak is the measured OPD.
+
+        Bins below :attr:`min_opd` are ignored: ``OPD_min = 2π/Δk`` is the
+        axial resolution, and everything below it is the DC/autocorrelation
+        term (the non-interferometric background), not a real reflector.
+
+        Args:
+            spectrum: Absolute OPD spectrum as returned by :meth:`zoom_fft`,
+                aligned with the :attr:`opd` axis.
+
+        Returns:
+            Tuple of (peak_opd, peak_amplitude) where:
+                - peak_opd: OPD of the dominant peak in nanometers, or
+                  ``float('nan')`` if no bin lies above ``min_opd``.
+                - peak_amplitude: spectral amplitude at that peak.
+
+        """
+        spectrum = np.asarray(spectrum)
+        opd = self.opd
+        valid = opd >= self.min_opd
+
+        if not valid.any():
+            return float("nan"), float("nan")
+
+        index = int(np.argmax(spectrum[valid]))
+        return float(opd[valid][index]), float(spectrum[valid][index])
+
