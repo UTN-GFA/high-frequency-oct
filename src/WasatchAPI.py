@@ -210,14 +210,16 @@ class WasatchAPI:
         return self._gain
 
     @gain.setter
-    def gain(self, gain: int):
+    def gain(self, value: int):
         """Set ADC analog gain.
 
         Args:
-            gain: Gain value (0--255).
+            value: Gain value (0--255).
 
         """
-        self._setter("gain", "gain", gain)
+        _min, _max = 0, 255
+        value = max([min([value, _max]), _min])
+        self._setter("gain", "gain", value)
 
     @property
     def offset(self) -> int:
@@ -233,14 +235,16 @@ class WasatchAPI:
         return self._offset
 
     @offset.setter
-    def offset(self, offset: int):
+    def offset(self, value: int):
         """Set ADC black level offset.
 
         Args:
-            offset: Offset value (0--255).
+            value: Offset value (0--255).
 
         """
-        self._setter("offset", "offset", offset)
+        _min, _max = 0, 255
+        value = max([min([value, _max]), _min])
+        self._setter("offset", "offset", value)
 
     @property
     def integration_time(self) -> int:
@@ -256,14 +260,20 @@ class WasatchAPI:
         return self._integration_time
 
     @integration_time.setter
-    def integration_time(self, integration_time_us: int):
+    def integration_time(self, value: int):
         """Set integration time.
 
         Args:
-            integration_time_us: Integration time in microseconds (0--32767).
+            value: Integration time in microseconds (1--32767).
 
         """
-        self._setter("int", "integration_time", integration_time_us)
+        _min, _max = 1, 32767
+        value = max([min([value, _max]), _min])
+
+        if value > self.line_time:
+            self.line_time = value + 2
+
+        self._setter("int", "integration_time", value)
 
     @property
     def line_time(self) -> int:
@@ -278,14 +288,20 @@ class WasatchAPI:
         return self._line_time
 
     @line_time.setter
-    def line_time(self, line_time_us: int):
+    def line_time(self, value: int):
         """Set line time.
 
         Args:
-            line_time_us: Line time value in microseconds (22--65535).
+            value: Line time value in microseconds (22--65535).
 
         """
-        self._setter("ltm", "line_time", line_time_us)
+        _min, _max = 22, 65535
+        value = max([min([value, _max]), _min])
+
+        if value < self.integration_time:
+            self.integration_time = value - 2
+
+        self._setter("ltm", "line_time", value)
 
     @property
     def camera_on(self) -> int:
@@ -506,7 +522,7 @@ class WasatchAPI:
             self.camera_on = True
 
         self.camera.setup_acquisition(mode="sequence", nframes=nframes)
-        self.camera.set_frame_format("try_chunks")
+        self.camera.set_frame_format("chunks")
         self.camera.start_acquisition()
         self.streaming = True
 
