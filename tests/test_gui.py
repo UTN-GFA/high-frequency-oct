@@ -59,11 +59,11 @@ def test_raw_plot_spans_calibrated_wavelengths(session: dict) -> None:
 
 
 def test_fft_plot_spans_opd_axis(session: dict) -> None:
-    """Plot 2 shows the spectrum on the OPD axis, starting at zero."""
+    """Plot 2 shows the spectrum over the analysed band."""
     api, (fft_x, fft_y) = session["api"], session["fft"]
 
     assert len(fft_x) == api.length_opd
-    assert fft_x[0] == pytest.approx(0.0)
+    assert fft_x[0] == pytest.approx(api.min_opd / NM_PER_UM)
     assert fft_x[-1] == pytest.approx(api.opd[-1] / NM_PER_UM)
     assert np.all(fft_y >= 0.0)
 
@@ -89,24 +89,67 @@ def test_peak_trace_follows_simulated_modulation(session: dict) -> None:
     assert np.ptp(peak_y) > 10.0, "el pico no se mueve; la modulación se perdió"
 
 
-def test_opd_range_control_moves_axis(session: dict) -> None:
-    """The OPD range spin box rescales the Fourier plot."""
-    window = session["window"]
-    window.opd_range_spin.setValue(1200)
-
-    assert window.fft_plot.viewRange()[0][1] == pytest.approx(1200.0, abs=60.0)
-
-
-def test_autoscale_excludes_dc_term(session: dict) -> None:
-    """Autoscaling ignores the DC term so real reflectors stay visible."""
+def test_opd_band_controls_drive_the_api(session: dict) -> None:
+    """The band spin boxes write through to the API and rescale the plot."""
     api, window = session["api"], session["window"]
+
+    window.min_opd_spin.setValue(200.0)
+    window.max_opd_spin.setValue(400.0)
+
+    assert api.min_opd == pytest.approx(200e3)
+    assert api.max_opd == pytest.approx(400e3)
+    assert window.fft_plot.viewRange()[0][0] == pytest.approx(200.0, abs=20.0)
+    assert window._opd_axis_um[0] == pytest.approx(200.0)
+
+
+def test_narrow_band_sharpens_gui_axis(session: dict) -> None:
+    """Narrowing the band through the UI densifies the plotted OPD axis."""
+    window = session["window"]
+
+    window._reset_opd_band()
+    wide_step = window._opd_axis_um[1] - window._opd_axis_um[0]
+
+    window.min_opd_spin.setValue(200.0)
+    window.max_opd_spin.setValue(400.0)
+    narrow_step = window._opd_axis_um[1] - window._opd_axis_um[0]
+
+    assert narrow_step < wide_step / 10.0
+
+
+def test_band_reset_button_restores_full_range(session: dict) -> None:
+    """The reset control clears the user band on the API."""
+    api, window = session["api"], session["window"]
+
+    window.min_opd_spin.setValue(200.0)
+    window.max_opd_spin.setValue(400.0)
+    window._reset_opd_band()
+
+    assert api.min_opd == pytest.approx(2.0 * api.axial_resolution)
+    assert api.max_opd == pytest.approx(api.full_max_opd)
+
+
+def test_band_change_clears_stale_peak_history(session: dict) -> None:
+    """Peaks measured under a previous band are discarded."""
+    window = session["window"]
+
+    window._peak_times.append(1.0)
+    window._peak_values.append(300.0)
+    window._reset_opd_band()
+
+    assert len(window._peak_times) == 0
+
+
+def test_autoscale_uses_analysed_band(session: dict) -> None:
+    """Autoscaling fits the spectrum, which no longer contains the DC term."""
+    api, window = session["api"], session["window"]
+    window._reset_opd_band()
     spectrum = api.zoom_fft(api.snap())
 
     window.autoscale_check.setChecked(True)
     window._autoscale_spectrum(spectrum)
     y_top = window.fft_plot.viewRange()[1][1]
 
-    assert 0.0 < y_top < float(spectrum[0])
+    assert y_top == pytest.approx(float(spectrum.max()) * 1.1, rel=0.3)
 
 
 def test_worker_thread_stops_on_close() -> None:

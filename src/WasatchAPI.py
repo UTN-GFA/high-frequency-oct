@@ -17,6 +17,14 @@ from scipy.signal import zoom_fft as scipy_zoom_fft
 # Number of dimensions of a single chunk array in IMAQ "chunks" frame format.
 CHUNK_NDIM = 3
 
+# Default lower edge of the analysed OPD band, in units of the axial
+# resolution 2π/Δk. The DC/autocorrelation lobe is not confined to bins below
+# one resolution element: its skirt still exceeds a genuine reflector's peak at
+# exactly 1x, so the band starts at a small multiple of it. Measured on
+# synthetic reflectors from 30 µm to 4 mm, 1x mislocates every one of them
+# while >=1.5x recovers all; 2x keeps a margin.
+DC_REJECTION_FACTOR = 2.0
+
 
 class WasatchAPI:
     """API for controlling the Awaiba Dragster spectrometer.
@@ -102,37 +110,65 @@ class WasatchAPI:
         return self.delta_wavenumber / (self.num_pixels - 1)
 
     @property
-    def min_opd(self) -> float:
-        """Minimum optical path difference (OPD) in nanometers (axial resolution).
+    def axial_resolution(self) -> float:
+        """Axial resolution ``OPD_min = 2π / Δk`` in nanometers (teoría).
 
-        Equals ``OPD_min = 2π / Δk`` (teoría), with ``k`` in rad/nm so the
-        result is in nm. Cached; override via the setter if a custom
-        calibration is required.
+        The smallest OPD separation the spectral range can resolve. It is the
+        physical floor for :attr:`min_opd`, which defaults to a small multiple
+        of it to clear the DC/autocorrelation lobe.
+        """
+        return 2 * np.pi / self.delta_wavenumber
+
+    @property
+    def min_opd(self) -> float:
+        """Lower bound of the analysed optical path difference (OPD) band, in nm.
+
+        Defaults to ``DC_REJECTION_FACTOR`` times the
+        :attr:`axial_resolution` ``2π/Δk`` (teoría). Below that lies the
+        DC/autocorrelation term (the non-interferometric background) rather
+        than a resolvable reflector, so it is also the frequency at which
+        :meth:`zoom_fft` starts evaluating the DFT.
+
+        Assign to this property to skip a near-surface reflection or to
+        concentrate the OPD samples on a deeper region of interest; assign
+        ``None`` to fall back to the default.
         """
         if self._min_opd is not None:
             return self._min_opd
-        return 2 * np.pi / self.delta_wavenumber
+        return DC_REJECTION_FACTOR * self.axial_resolution
 
     @min_opd.setter
-    def min_opd(self, min_opd_nm: float) -> None:
-        """Override the cached minimum OPD (nanometers)."""
+    def min_opd(self, min_opd_nm: float | None) -> None:
+        """Override the lower bound of the analysed OPD band (nanometers)."""
         self._min_opd = min_opd_nm
 
     @property
-    def max_opd(self) -> float:
-        """Maximum optical path difference (OPD) in nanometers (imaging depth).
+    def full_max_opd(self) -> float:
+        """Maximum imaging depth ``OPD_max = π / dk`` in nanometers (teoría).
 
-        Equals ``OPD_max = π / dk = π·N / Δk`` (teoría), with ``k`` in rad/nm
-        so the result is in nm. Cached; override via the setter if a custom
-        calibration is required.
+        The deepest OPD the spectral sampling can encode, independent of any
+        user-selected band. It is the physical ceiling for :attr:`max_opd`.
+        """
+        return np.pi / self.wavenumber_step
+
+    @property
+    def max_opd(self) -> float:
+        """Upper bound of the analysed optical path difference (OPD) band, in nm.
+
+        Defaults to the maximum imaging depth :attr:`full_max_opd`
+        ``OPD_max = π / dk = π·N / Δk`` (teoría). It is the frequency at which
+        :meth:`zoom_fft` stops evaluating the DFT.
+
+        Assign to this property to narrow the band; assign ``None`` to fall
+        back to the full imaging depth.
         """
         if self._max_opd is not None:
             return self._max_opd
-        return np.pi / self.wavenumber_step
+        return self.full_max_opd
 
     @max_opd.setter
-    def max_opd(self, max_opd_nm: float) -> None:
-        """Override the cached maximum OPD (nanometers)."""
+    def max_opd(self, max_opd_nm: float | None) -> None:
+        """Override the upper bound of the analysed OPD band (nanometers)."""
         self._max_opd = max_opd_nm
 
     @property
@@ -169,14 +205,15 @@ class WasatchAPI:
 
     @property
     def opd(self) -> np.ndarray:
-        """Uniform optical path difference (OPD) axis in nanometers.
+        """Optical path difference (OPD) axis in nanometers.
 
         A uniform ``k`` sampling with step ``dk`` maps, via the DFT, to an OPD
-        axis ``opd[m] = 2π·m / (N·dk)``. This property returns the physical
-        OPD range ``[0, max_opd)`` with ``length_opd`` samples. ``max_opd``
-        equals the maximum imaging depth (``π / dk``).
+        axis ``opd[m] = 2π·m / (N·dk)``. This property returns the analysed
+        band ``[min_opd, max_opd)`` with ``length_opd`` samples, matching bin
+        for bin the spectrum produced by :meth:`zoom_fft`.
         """
-        return np.linspace(self.min_opd, self.max_opd, self.length_opd, endpoint=False)
+        return np.linspace(self.min_opd, self.max_opd, self.length_opd,
+                           endpoint=False)
 
     @property
     def camera_id(self) -> str | None:
@@ -512,16 +549,22 @@ class WasatchAPI:
         """Compute the optical path difference (OPD) spectrum from irradiance.
 
         Resamples the interferogram onto a uniform wavenumber grid and applies
-        ``scipy.signal.zoom_fft`` to extract the OPD spectrum over the physical
-        band ``[0, max_opd]``.
+        ``scipy.signal.zoom_fft`` to extract the OPD spectrum over the analysed
+        band ``[min_opd, max_opd)``.
 
         The interferometric signal ``I(k) = 2·A_s·A_r·cos(OPD·k + φ)`` is a
         function of the wavenumber ``k`` (rad/nm); its OPD is the spatial
         frequency of that oscillation (teoría, "Dominio de Fourier"). A uniform
         ``k`` sampling with step ``dk`` maps, via the DFT, to an OPD axis
         ``opd[m] = 2π·m / (N·dk)``. ``scipy.signal.zoom_fft`` evaluates the DFT
-        over the band ``[0, OPD_max]`` directly, where
-        ``OPD_max = max_opd = π / dk`` (maximum imaging depth).
+        over an arbitrary frequency band directly, so the transform is
+        restricted to the band delimited by :attr:`min_opd` and
+        :attr:`max_opd`. Narrowing that band concentrates the available
+        ``length_opd`` samples on the region of interest, increasing the OPD
+        sampling density there.
+
+        ``endpoint=False`` mirrors the ``opd`` axis, so bin ``m`` of the
+        returned spectrum corresponds exactly to ``opd[m]``.
 
         Args:
             signal: Measured irradiance values per pixel, ordered by pixel
@@ -546,9 +589,10 @@ class WasatchAPI:
         spectrum = np.abs(
             scipy_zoom_fft(
                 signal_eqspaced,
-                [0.0, self.max_opd / (2 * np.pi)],
+                [self.min_opd / (2 * np.pi), self.max_opd / (2 * np.pi)],
                 self.length_opd,
                 fs=fs,  # type: ignore
+                endpoint=False,
             )
         )
 
@@ -561,9 +605,11 @@ class WasatchAPI:
         into a delta at ``z = OPD`` (teoría, "Dominio de Fourier"), so the
         sample position of the largest peak is the measured OPD.
 
-        Bins below :attr:`min_opd` are ignored: ``OPD_min = 2π/Δk`` is the
-        axial resolution, and everything below it is the DC/autocorrelation
-        term (the non-interferometric background), not a real reflector.
+        The search covers the whole analysed band, which :meth:`zoom_fft`
+        already restricts to ``[min_opd, max_opd)``. Since ``min_opd`` defaults
+        to the axial resolution ``2π/Δk``, the DC/autocorrelation term below it
+        is excluded by construction; raise ``min_opd`` further to skip a
+        near-surface reflection.
 
         Args:
             spectrum: Absolute OPD spectrum as returned by :meth:`zoom_fft`,
@@ -572,16 +618,14 @@ class WasatchAPI:
         Returns:
             Tuple of (peak_opd, peak_amplitude) where:
                 - peak_opd: OPD of the dominant peak in nanometers, or
-                  ``float('nan')`` if no bin lies above ``min_opd``.
+                  ``float('nan')`` if the spectrum is empty.
                 - peak_amplitude: spectral amplitude at that peak.
 
         """
         spectrum = np.asarray(spectrum)
-        opd = self.opd
-        valid = opd >= self.min_opd
 
-        if not valid.any():
+        if spectrum.size == 0:
             return float("nan"), float("nan")
 
-        index = int(np.argmax(spectrum[valid]))
-        return float(opd[valid][index]), float(spectrum[valid][index])
+        index = int(np.argmax(spectrum))
+        return float(self.opd[index]), float(spectrum[index])

@@ -30,9 +30,6 @@ NM_PER_UM = 1e3
 # Target refresh period of the acquisition loop, in milliseconds.
 REFRESH_MS = 30
 
-# Initial upper bound of the displayed OPD range, in micrometers.
-DEFAULT_OPD_VIEW_UM = 600
-
 
 class AcquisitionWorker(QtCore.QObject):
     """Acquires frames and computes their OPD spectrum off the GUI thread.
@@ -171,17 +168,7 @@ class MainWindow(QtWidgets.QMainWindow):
         )
 
         layout.addSpacing(10)
-        # The full OPD axis spans several millimeters, so a near-surface peak
-        # would be squeezed against the left edge; this limits the displayed
-        # depth without touching the transform itself.
-        self.opd_range_spin = QtWidgets.QSpinBox()
-        self.opd_range_spin.setRange(10, int(self.api.max_opd / NM_PER_UM))
-        self.opd_range_spin.setValue(DEFAULT_OPD_VIEW_UM)
-        self.opd_range_spin.setSingleStep(50)
-        self.opd_range_spin.setKeyboardTracking(False)
-        self.opd_range_spin.valueChanged.connect(self._apply_opd_range)
-        layout.addWidget(QtWidgets.QLabel("OPD visible máx (µm)"))
-        layout.addWidget(self.opd_range_spin)
+        self._build_band_controls(layout)
 
         self.autoscale_check = QtWidgets.QCheckBox("Autoescala vertical")
         self.autoscale_check.setChecked(True)
@@ -196,15 +183,80 @@ class MainWindow(QtWidgets.QMainWindow):
         layout.addSpacing(10)
         self.info_label = QtWidgets.QLabel()
         self.info_label.setWordWrap(True)
-        self.info_label.setText(
-            f"OPD mín: {self.api.min_opd / NM_PER_UM:.2f} µm\n"
-            f"OPD máx: {self.api.max_opd / NM_PER_UM:.0f} µm\n"
-            f"λ: {self.api.min_wavelength:.1f}–{self.api.max_wavelength:.1f} nm",
-        )
         layout.addWidget(self.info_label)
+        self._refresh_info_label()
         layout.addStretch(1)
 
         return panel
+
+    def _build_band_controls(self, layout: QtWidgets.QVBoxLayout) -> None:
+        """Add the OPD analysis-band controls to the panel.
+
+        These bound the band ``zoom_fft`` actually evaluates, not merely the
+        view: narrowing it concentrates the ``length_opd`` samples on the
+        region of interest, improving the OPD sampling density there.
+
+        Args:
+            layout: Layout the widgets are appended to.
+
+        """
+        layout.addWidget(QtWidgets.QLabel("Banda de análisis OPD (µm)"))
+
+        self.min_opd_spin = QtWidgets.QDoubleSpinBox()
+        self.min_opd_spin.setDecimals(2)
+        self.min_opd_spin.setSingleStep(10.0)
+        self.min_opd_spin.setKeyboardTracking(False)
+        self.min_opd_spin.setPrefix("mín  ")
+        layout.addWidget(self.min_opd_spin)
+
+        self.max_opd_spin = QtWidgets.QDoubleSpinBox()
+        self.max_opd_spin.setDecimals(2)
+        self.max_opd_spin.setSingleStep(50.0)
+        self.max_opd_spin.setKeyboardTracking(False)
+        self.max_opd_spin.setPrefix("máx  ")
+        layout.addWidget(self.max_opd_spin)
+
+        self._refresh_opd_spin_limits()
+        self.min_opd_spin.valueChanged.connect(self._apply_opd_band)
+        self.max_opd_spin.valueChanged.connect(self._apply_opd_band)
+
+        reset_button = QtWidgets.QPushButton("Banda completa")
+        reset_button.clicked.connect(self._reset_opd_band)
+        layout.addWidget(reset_button)
+
+    def _refresh_opd_spin_limits(self) -> None:
+        """Sync the band spin boxes with the API without re-emitting signals.
+
+        The lower spin box is floored at the axial resolution ``2π/Δk``: no
+        narrower band is physically meaningful. Each spin box is bounded by the
+        other so the band cannot invert.
+        """
+        floor_um = self.api.axial_resolution / NM_PER_UM
+        ceiling_um = self.api.full_max_opd / NM_PER_UM
+        minimum_um = self.api.min_opd / NM_PER_UM
+        maximum_um = self.api.max_opd / NM_PER_UM
+
+        for spin in (self.min_opd_spin, self.max_opd_spin):
+            spin.blockSignals(True)
+
+        self.min_opd_spin.setRange(floor_um, maximum_um - floor_um)
+        self.min_opd_spin.setValue(minimum_um)
+        self.max_opd_spin.setRange(minimum_um + floor_um, ceiling_um)
+        self.max_opd_spin.setValue(maximum_um)
+
+        for spin in (self.min_opd_spin, self.max_opd_spin):
+            spin.blockSignals(False)
+
+    def _refresh_info_label(self) -> None:
+        """Show the active band and the resulting OPD sampling density."""
+        step_nm = float(self.api.opd[1] - self.api.opd[0])
+        self.info_label.setText(
+            f"Banda: {self.api.min_opd / NM_PER_UM:.2f}–"
+            f"{self.api.max_opd / NM_PER_UM:.2f} µm\n"
+            f"Muestreo: {step_nm:.1f} nm/bin ({self.api.length_opd} bins)\n"
+            f"Resolución axial: {self.api.axial_resolution / NM_PER_UM:.2f} µm\n"
+            f"λ: {self.api.min_wavelength:.1f}–{self.api.max_wavelength:.1f} nm",
+        )
 
     def _add_parameter(self,
                        layout: QtWidgets.QVBoxLayout,
@@ -279,22 +331,59 @@ class MainWindow(QtWidgets.QMainWindow):
         self.peak_curve = peak_plot.plot(pen=pg.mkPen("#ffd54f", width=1))
         self.peak_plot = peak_plot
 
-        # Static x axes: they never change during acquisition.
+        # The OPD axis follows the analysis band, so it is rebuilt whenever the
+        # band changes rather than cached once.
         self._wavelength_axis = self.api.wavelength
         self._opd_axis_um = self.api.opd / NM_PER_UM
-        fft_plot.setXRange(0.0, DEFAULT_OPD_VIEW_UM)
+        fft_plot.setXRange(self._opd_axis_um[0], self._opd_axis_um[-1])
 
         return graphics
 
-    @QtCore.Slot(int)
-    def _apply_opd_range(self, maximum_um: int) -> None:
-        """Limit the OPD axis of the Fourier plot to a shallower depth.
+    @QtCore.Slot()
+    def _apply_opd_band(self) -> None:
+        """Push the selected analysis band to the API and rescale the plot.
 
-        Args:
-            maximum_um: Upper bound of the displayed OPD range in micrometers.
-
+        Writing :attr:`WasatchAPI.min_opd` / :attr:`WasatchAPI.max_opd` changes
+        the band ``zoom_fft`` evaluates, so the OPD axis is rebuilt and the
+        rolling peak history cleared: earlier samples came from a different
+        band and are no longer comparable.
         """
-        self.fft_plot.setXRange(0.0, float(maximum_um))
+        minimum_um = self.min_opd_spin.value()
+        maximum_um = self.max_opd_spin.value()
+
+        if maximum_um - minimum_um < self.api.axial_resolution / NM_PER_UM:
+            return
+
+        self.api.min_opd = minimum_um * NM_PER_UM
+        self.api.max_opd = maximum_um * NM_PER_UM
+        self._rebuild_opd_axis()
+
+    @QtCore.Slot()
+    def _reset_opd_band(self) -> None:
+        """Restore the full analysis band and refresh the controls."""
+        self.api.min_opd = None
+        self.api.max_opd = None
+        self._refresh_opd_spin_limits()
+        self._rebuild_opd_axis()
+
+    def _rebuild_opd_axis(self) -> None:
+        """Recompute the cached OPD axis after the band changed."""
+        self._opd_axis_um = self.api.opd / NM_PER_UM
+        self.fft_plot.setXRange(self._opd_axis_um[0], self._opd_axis_um[-1])
+
+        # Bounds are interdependent, so keep each spin box's range in step.
+        floor_um = self.api.axial_resolution / NM_PER_UM
+        self.min_opd_spin.blockSignals(True)
+        self.max_opd_spin.blockSignals(True)
+        self.min_opd_spin.setMaximum(self.max_opd_spin.value() - floor_um)
+        self.max_opd_spin.setMinimum(self.min_opd_spin.value() + floor_um)
+        self.min_opd_spin.blockSignals(False)
+        self.max_opd_spin.blockSignals(False)
+
+        self._peak_times.clear()
+        self._peak_values.clear()
+        self.peak_curve.setData([], [])
+        self._refresh_info_label()
 
     def _start_worker(self) -> None:
         """Move the acquisition worker into its own thread and connect it."""
@@ -347,6 +436,12 @@ class MainWindow(QtWidgets.QMainWindow):
 
         """
         self.raw_curve.setData(self._wavelength_axis, raw_signal)
+
+        # A frame computed just before a band change carries the previous axis
+        # length; drop it rather than pairing mismatched arrays.
+        if len(spectrum) != len(self._opd_axis_um):
+            return
+
         self.fft_curve.setData(self._opd_axis_um, spectrum)
 
         if self.autoscale_check.isChecked():
@@ -369,24 +464,20 @@ class MainWindow(QtWidgets.QMainWindow):
         self._update_status(peak_opd, timestamp)
 
     def _autoscale_spectrum(self, spectrum: np.ndarray) -> None:
-        """Scale the Fourier plot to the peaks inside the visible OPD range.
+        """Scale the Fourier plot to the peaks in the analysed band.
 
-        The DC/autocorrelation term below :attr:`WasatchAPI.min_opd` is orders
-        of magnitude larger than the interference peaks, so it is excluded from
-        the scaling to keep real reflectors visible.
+        ``zoom_fft`` already restricts the spectrum to ``[min_opd, max_opd)``,
+        which excludes the DC/autocorrelation term, so the whole spectrum can
+        drive the scaling.
 
         Args:
             spectrum: Absolute OPD spectrum aligned with the OPD axis.
 
         """
-        visible = (self._opd_axis_um >= self.api.min_opd / NM_PER_UM) & (
-            self._opd_axis_um <= self.opd_range_spin.value()
-        )
-
-        if not visible.any():
+        if spectrum.size == 0:
             return
 
-        maximum = float(spectrum[visible].max())
+        maximum = float(spectrum.max())
         self.fft_plot.setYRange(0.0, maximum * 1.1 if maximum > 0 else 1.0)
 
     def _update_status(self, peak_opd: float, timestamp: float) -> None:
