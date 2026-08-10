@@ -88,7 +88,7 @@ class AcquisitionWorker(QtCore.QObject):
             return
 
         try:
-            raw_signal = self.api.snap()
+            raw_signal = self.api.snap()[-1, :]
             spectrum = self.api.zoom_fft(raw_signal)
             peak_opd, _ = self.api.peak_opd(spectrum)
         except Exception as error:  # noqa: BLE001 - surfaced in the GUI
@@ -96,7 +96,8 @@ class AcquisitionWorker(QtCore.QObject):
             self.errorRaised.emit(str(error))
             return
 
-        self.frameReady.emit(raw_signal, spectrum, peak_opd, time.perf_counter())
+        self.frameReady.emit(raw_signal, spectrum,
+                             peak_opd, time.perf_counter())
 
 
 class MainWindow(QtWidgets.QMainWindow):
@@ -144,7 +145,8 @@ class MainWindow(QtWidgets.QMainWindow):
         layout.setSpacing(6)
 
         self.camera_box = QtWidgets.QComboBox()
-        self.camera_box.addItems([str(name) for name in self.api.list_cameras()])
+        self.camera_box.addItems([str(name)
+                                 for name in self.api.list_cameras()])
         connect_button = QtWidgets.QPushButton("Conectar cámara")
         connect_button.clicked.connect(self._connect_camera)
 
@@ -164,7 +166,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.api.integration_time, "integration_time",
         )
         self.line_spin = self._add_parameter(
-            layout, "T. línea (µs)", (22, 65535), self.api.line_time, "line_time",
+            layout, "T. línea (µs)", (22,
+                                      65535), self.api.line_time, "line_time",
         )
 
         layout.addSpacing(10)
@@ -323,7 +326,8 @@ class MainWindow(QtWidgets.QMainWindow):
         fft_plot.addItem(self.peak_marker)
         self.fft_plot = fft_plot
 
-        peak_plot = graphics.addPlot(row=2, col=0, title="Pico OPD vs tiempo (5 s)")
+        peak_plot = graphics.addPlot(
+            row=2, col=0, title="Pico OPD vs tiempo (5 s)")
         peak_plot.setLabel("bottom", "Tiempo", units="s")
         peak_plot.setLabel("left", "OPD del pico", units="µm")
         peak_plot.showGrid(x=True, y=True, alpha=0.2)
@@ -459,7 +463,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
         if self._peak_times:
             relative_times = np.array(self._peak_times) - timestamp
-            self.peak_curve.setData(relative_times, np.array(self._peak_values))
+            self.peak_curve.setData(
+                relative_times, np.array(self._peak_values))
 
         self._update_status(peak_opd, timestamp)
 
