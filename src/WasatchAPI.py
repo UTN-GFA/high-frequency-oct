@@ -17,6 +17,10 @@ from scipy.signal import zoom_fft as scipy_zoom_fft
 # Number of dimensions of a single chunk array in IMAQ "chunks" frame format.
 CHUNK_NDIM = 3
 
+# Seconds per microsecond, for converting the sensor's line time.
+US_TO_S = 1e-6
+
+
 # Default lower edge of the analysed OPD band, in units of the axial
 # resolution 2π/Δk. The DC/autocorrelation lobe is not confined to bins below
 # one resolution element: its skirt still exceeds a genuine reflector's peak at
@@ -143,20 +147,10 @@ class WasatchAPI:
         self._min_opd = min_opd_nm
 
     @property
-    def full_max_opd(self) -> float:
-        """Maximum imaging depth ``OPD_max = π / dk`` in nanometers (teoría).
-
-        The deepest OPD the spectral sampling can encode, independent of any
-        user-selected band. It is the physical ceiling for :attr:`max_opd`.
-        """
-        return np.pi / self.wavenumber_step
-
-    @property
     def max_opd(self) -> float:
         """Upper bound of the analysed optical path difference (OPD) band, in nm.
 
-        Defaults to the maximum imaging depth :attr:`full_max_opd`
-        ``OPD_max = π / dk = π·N / Δk`` (teoría). It is the frequency at which
+        Defaults to the maximum imaging depth. It is the frequency at which
         :meth:`zoom_fft` stops evaluating the DFT.
 
         Assign to this property to narrow the band; assign ``None`` to fall
@@ -164,7 +158,7 @@ class WasatchAPI:
         """
         if self._max_opd is not None:
             return self._max_opd
-        return self.full_max_opd
+        return np.pi / self.wavenumber_step
 
     @max_opd.setter
     def max_opd(self, max_opd_nm: float | None) -> None:
@@ -451,18 +445,19 @@ class WasatchAPI:
         self._camera_id = None
 
     def snap(self) -> np.ndarray:
-        """Acquire a single spectral frame.
+        """Acquire a single frame from the camera.
 
-        If the camera is not enabled, it is turned on first. Returns a
-        zero-filled array when no camera is selected (so callers can run
+        A frame is a block of consecutive sensor lines, each one a full
+        spectrum, acquired one every :attr:`line_time` microseconds. Returns a
+        zero-filled frame when no camera is selected (so callers can run
         without hardware for testing).
 
         Returns:
-            1-D array of irradiance values, shape (2048,).
+            2-D array of irradiance values, shape ``(nlines, num_pixels)``.
 
         """
         if self.camera is None:
-            return np.zeros(self.num_pixels)
+            return np.zeros((1, self.num_pixels))
 
         if not self.camera_on:
             self.camera_on = True
@@ -567,25 +562,30 @@ class WasatchAPI:
         returned spectrum corresponds exactly to ``opd[m]``.
 
         Args:
-            signal: Measured irradiance values per pixel, ordered by pixel
-                index (matching ``self.wavelength``).
+            signal: Measured irradiance ordered by pixel index (matching
+                ``self.wavelength``). Either a single line of shape
+                ``(num_pixels,)`` or a frame of shape ``(nlines, num_pixels)``
+                as returned by :meth:`snap`.
 
         Returns:
-            Absolute OPD spectrum as a 1-D array of length ``length_opd``,
-            aligned with the ``opd`` axis.
+            Absolute OPD spectrum aligned with the ``opd`` axis: shape
+            ``(length_opd,)`` for a single line, ``(nlines, length_opd)`` for a
+            frame.
 
         """
         # ``wavenumber`` is flipped to be monotonically increasing (required by
         # interp1d), so the irradiance must be flipped alongside it to keep each
-        # sample paired with the k it was measured at.
-        signal_eqspaced = interp1d(self.wavenumber, np.flip(np.asarray(signal)))(
-            self.wavenumber_eqspaced
-        )
+        # sample paired with the k it was measured at. Flip only the pixel axis:
+        # a bare np.flip would also reverse the line order of a 2-D frame.
+        signal_eqspaced = interp1d(
+            self.wavenumber, np.flip(np.asarray(signal), axis=-1),
+        )(self.wavenumber_eqspaced)
 
         # k is in rad/nm, so the sampling rate of the interferogram is
         # 1/dk cycles per (unit k). OPD (nm) = 2π·(frequency in cycles/nm).
-        dk = self.wavenumber_step
-        fs = 1.0 / dk
+        # interp1d and zoom_fft both act on the last axis, so a whole frame is
+        # transformed in one vectorized call.
+        fs = 1.0 / self.wavenumber_step
         spectrum = np.abs(
             scipy_zoom_fft(
                 signal_eqspaced,
@@ -599,7 +599,7 @@ class WasatchAPI:
         return spectrum
 
     def peak_opd(self, spectrum: ArrayLike) -> tuple[float, float]:
-        """Locate the dominant optical path difference (OPD) in a spectrum.
+        """Locate the dominant optical path difference (OPD) in one spectrum.
 
         The interference term ``I(k) = 2·A_s·A_r·cos(OPD·k + φ)`` transforms
         into a delta at ``z = OPD`` (teoría, "Dominio de Fourier"), so the
@@ -607,13 +607,15 @@ class WasatchAPI:
 
         The search covers the whole analysed band, which :meth:`zoom_fft`
         already restricts to ``[min_opd, max_opd)``. Since ``min_opd`` defaults
-        to the axial resolution ``2π/Δk``, the DC/autocorrelation term below it
-        is excluded by construction; raise ``min_opd`` further to skip a
+        to a multiple of the axial resolution, the DC/autocorrelation term is
+        excluded by construction; raise ``min_opd`` further to skip a
         near-surface reflection.
 
+        Use :meth:`peak_opds` for a whole frame.
+
         Args:
-            spectrum: Absolute OPD spectrum as returned by :meth:`zoom_fft`,
-                aligned with the :attr:`opd` axis.
+            spectrum: Absolute OPD spectrum of a single line, as returned by
+                :meth:`zoom_fft`, aligned with the :attr:`opd` axis.
 
         Returns:
             Tuple of (peak_opd, peak_amplitude) where:
@@ -629,3 +631,49 @@ class WasatchAPI:
 
         index = int(np.argmax(spectrum))
         return float(self.opd[index]), float(spectrum[index])
+
+    def peak_opds(self, spectra: ArrayLike) -> np.ndarray:
+        """Locate the dominant OPD of every line in a frame.
+
+        Vectorized counterpart of :meth:`peak_opd`: takes the per-line argmax
+        in one pass, which is what makes per-line peak tracking affordable at
+        line rates of tens of kHz.
+
+        Args:
+            spectra: Absolute OPD spectra of shape ``(nlines, length_opd)``,
+                as returned by :meth:`zoom_fft` on a frame. A single 1-D
+                spectrum is accepted and treated as one line.
+
+        Returns:
+            Peak OPD per line in nanometers, shape ``(nlines,)``.
+
+        """
+        spectra = np.atleast_2d(np.asarray(spectra))
+
+        if spectra.size == 0:
+            return np.empty(0)
+
+        return self.opd[np.argmax(spectra, axis=-1)]
+
+    def line_timestamps(self, nlines: int, frame_end_s: float) -> np.ndarray:
+        """Reconstruct the acquisition instant of each line in a frame.
+
+        The sensor reads one line every :attr:`line_time` microseconds, so
+        within a frame the lines are equally spaced in time. Only the frame as
+        a whole carries a host timestamp, so the individual line times are
+        derived backwards from the end of the frame: the last line is the most
+        recent one, and line ``i`` precedes it by ``(nlines - 1 - i)``
+        line periods.
+
+        Args:
+            nlines: Number of lines in the frame.
+            frame_end_s: Host timestamp of the end of the frame, in seconds
+                (``time.perf_counter()``).
+
+        Returns:
+            Acquisition time of each line in seconds, shape ``(nlines,)``,
+            increasing and ending at ``frame_end_s``.
+
+        """
+        line_period_s = self.line_time * US_TO_S
+        return frame_end_s - line_period_s * np.arange(nlines - 1, -1, -1)

@@ -35,17 +35,19 @@ class AcquisitionWorker(QtCore.QObject):
     """Acquires frames and computes their OPD spectrum off the GUI thread.
 
     Runs a self-rescheduling loop: each iteration snaps one frame, transforms
-    it with :meth:`WasatchAPI.zoom_fft`, locates the dominant OPD and emits
-    everything as a single signal.
+    every line with :meth:`WasatchAPI.zoom_fft`, locates the dominant OPD of
+    each line and emits everything as a single signal.
 
     Attributes:
         frameReady: Emitted per frame with
-            ``(raw_signal, spectrum, peak_opd_nm, timestamp_s)``.
+            ``(raw_line, spectrum, peak_opds_nm, line_times_s)``, where the
+            first two describe the frame's last line (the most recent one) and
+            the last two carry every line in the frame.
         errorRaised: Emitted with a message when acquisition fails.
 
     """
 
-    frameReady = QtCore.Signal(object, object, float, float)
+    frameReady = QtCore.Signal(object, object, object, object)
     errorRaised = QtCore.Signal(str)
 
     def __init__(self, api: WasatchAPI):
@@ -88,15 +90,20 @@ class AcquisitionWorker(QtCore.QObject):
             return
 
         try:
-            raw_signal = self.api.snap()
-            spectrum = self.api.zoom_fft(raw_signal)
-            peak_opd, _ = self.api.peak_opd(spectrum)
+            frame = np.atleast_2d(self.api.snap())
+            # zoom_fft is vectorized over the last axis, so the whole frame is
+            # transformed at once rather than line by line.
+            spectra = self.api.zoom_fft(frame)
+            peak_opds = self.api.peak_opds(spectra)
+            frame_end = time.perf_counter()
+            line_times = self.api.line_timestamps(len(frame), frame_end)
         except Exception as error:  # noqa: BLE001 - surfaced in the GUI
             self.stop()
             self.errorRaised.emit(str(error))
             return
 
-        self.frameReady.emit(raw_signal, spectrum, peak_opd, time.perf_counter())
+        # Plots 1 and 2 show the most recent line; plot 3 gets every line.
+        self.frameReady.emit(frame[-1], spectra[-1], peak_opds, line_times)
 
 
 class MainWindow(QtWidgets.QMainWindow):
@@ -114,6 +121,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._peak_times: deque[float] = deque()
         self._peak_values: deque[float] = deque()
         self._frame_count = 0
+        self._line_count = 0
         self._fps_reference = time.perf_counter()
 
         self.setWindowTitle("High-Frequency OCT")
@@ -144,7 +152,8 @@ class MainWindow(QtWidgets.QMainWindow):
         layout.setSpacing(6)
 
         self.camera_box = QtWidgets.QComboBox()
-        self.camera_box.addItems([str(name) for name in self.api.list_cameras()])
+        self.camera_box.addItems([str(name)
+                                 for name in self.api.list_cameras()])
         connect_button = QtWidgets.QPushButton("Conectar cámara")
         connect_button.clicked.connect(self._connect_camera)
 
@@ -164,7 +173,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.api.integration_time, "integration_time",
         )
         self.line_spin = self._add_parameter(
-            layout, "T. línea (µs)", (22, 65535), self.api.line_time, "line_time",
+            layout, "T. línea (µs)", (22,
+                                      65535), self.api.line_time, "line_time",
         )
 
         layout.addSpacing(10)
@@ -323,12 +333,19 @@ class MainWindow(QtWidgets.QMainWindow):
         fft_plot.addItem(self.peak_marker)
         self.fft_plot = fft_plot
 
-        peak_plot = graphics.addPlot(row=2, col=0, title="Pico OPD vs tiempo (5 s)")
+        peak_plot = graphics.addPlot(
+            row=2, col=0, title="Pico OPD por línea vs tiempo (5 s)")
         peak_plot.setLabel("bottom", "Tiempo", units="s")
         peak_plot.setLabel("left", "OPD del pico", units="µm")
         peak_plot.showGrid(x=True, y=True, alpha=0.2)
         peak_plot.setXRange(-TIME_WINDOW_S, 0.0)
-        self.peak_curve = peak_plot.plot(pen=pg.mkPen("#ffd54f", width=1))
+        # One point per line, not per frame: thousands of samples accumulate
+        # over the window, so they are drawn as a scatter instead of a polyline
+        # that would smear them together.
+        self.peak_curve = peak_plot.plot(
+            pen=None, symbol="o", symbolSize=2,
+            symbolPen=None, symbolBrush="#ffd54f",
+        )
         self.peak_plot = peak_plot
 
         # The OPD axis follows the analysis band, so it is rebuilt whenever the
@@ -409,6 +426,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._peak_times.clear()
             self._peak_values.clear()
             self._frame_count = 0
+            self._line_count = 0
             self._fps_reference = time.perf_counter()
             QtCore.QMetaObject.invokeMethod(
                 self.worker, "start", QtCore.Qt.ConnectionType.QueuedConnection,
@@ -420,22 +438,27 @@ class MainWindow(QtWidgets.QMainWindow):
             )
             self.statusBar().showMessage("Detenido")
 
-    @QtCore.Slot(object, object, float, float)
+    @QtCore.Slot(object, object, object, object)
     def _update_plots(self,
-                      raw_signal: np.ndarray,
+                      raw_line: np.ndarray,
                       spectrum: np.ndarray,
-                      peak_opd: float,
-                      timestamp: float) -> None:
+                      peak_opds: np.ndarray,
+                      line_times: np.ndarray) -> None:
         """Redraw the three plots with a newly acquired frame.
 
+        Plots 1 and 2 show the frame's most recent line; plot 3 accumulates the
+        peak of *every* line, each at its own acquisition time, so it resolves
+        motion happening within a frame.
+
         Args:
-            raw_signal: Irradiance per pixel, shape ``(num_pixels,)``.
-            spectrum: Absolute OPD spectrum aligned with the OPD axis.
-            peak_opd: Dominant OPD in nanometers.
-            timestamp: ``time.perf_counter()`` value of the acquisition.
+            raw_line: Irradiance per pixel of the last line, shape
+                ``(num_pixels,)``.
+            spectrum: Absolute OPD spectrum of that line.
+            peak_opds: Peak OPD of every line in the frame, in nanometers.
+            line_times: ``time.perf_counter()`` instant of each line, seconds.
 
         """
-        self.raw_curve.setData(self._wavelength_axis, raw_signal)
+        self.raw_curve.setData(self._wavelength_axis, raw_line)
 
         # A frame computed just before a band change carries the previous axis
         # length; drop it rather than pairing mismatched arrays.
@@ -447,21 +470,36 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.autoscale_check.isChecked():
             self._autoscale_spectrum(spectrum)
 
-        if np.isfinite(peak_opd):
-            self.peak_marker.setPos(peak_opd / NM_PER_UM)
-            self._peak_times.append(timestamp)
-            self._peak_values.append(peak_opd / NM_PER_UM)
+        self._append_peaks(peak_opds, line_times)
+
+    def _append_peaks(self,
+                      peak_opds: np.ndarray,
+                      line_times: np.ndarray) -> None:
+        """Add one point per line to the rolling OPD-versus-time trace.
+
+        Args:
+            peak_opds: Peak OPD of every line in the frame, in nanometers.
+            line_times: Acquisition instant of each line, in seconds.
+
+        """
+        now = float(line_times[-1])
+
+        valid = np.isfinite(peak_opds)
+        self._peak_times.extend(line_times[valid])
+        self._peak_values.extend(peak_opds[valid] / NM_PER_UM)
+
+        if not self._peak_times:
+            return
 
         # Drop samples that fell out of the rolling window.
-        while self._peak_times and timestamp - self._peak_times[0] > TIME_WINDOW_S:
+        while self._peak_times and now - self._peak_times[0] > TIME_WINDOW_S:
             self._peak_times.popleft()
             self._peak_values.popleft()
 
-        if self._peak_times:
-            relative_times = np.array(self._peak_times) - timestamp
-            self.peak_curve.setData(relative_times, np.array(self._peak_values))
-
-        self._update_status(peak_opd, timestamp)
+        values = np.array(self._peak_values)
+        self.peak_curve.setData(np.array(self._peak_times) - now, values)
+        self.peak_marker.setPos(values[-1])
+        self._update_status(values[-1] * NM_PER_UM, now, len(peak_opds))
 
     def _autoscale_spectrum(self, spectrum: np.ndarray) -> None:
         """Scale the Fourier plot to the peaks in the analysed band.
@@ -480,25 +518,31 @@ class MainWindow(QtWidgets.QMainWindow):
         maximum = float(spectrum.max())
         self.fft_plot.setYRange(0.0, maximum * 1.1 if maximum > 0 else 1.0)
 
-    def _update_status(self, peak_opd: float, timestamp: float) -> None:
-        """Refresh the status bar with the peak OPD and the frame rate.
+    def _update_status(self, peak_opd: float, timestamp: float,
+                       nlines: int = 1) -> None:
+        """Refresh the status bar with the peak OPD and the acquisition rate.
 
         Args:
-            peak_opd: Dominant OPD in nanometers.
+            peak_opd: Most recent dominant OPD in nanometers.
             timestamp: ``time.perf_counter()`` value of the acquisition.
+            nlines: Lines carried by this frame, counted towards the line rate.
 
         """
         self._frame_count += 1
+        self._line_count += nlines
         elapsed = timestamp - self._fps_reference
 
         if elapsed < 1.0:
             return
 
         fps = self._frame_count / elapsed
+        lines_per_second = self._line_count / elapsed
         self._frame_count = 0
+        self._line_count = 0
         self._fps_reference = timestamp
         self.statusBar().showMessage(
-            f"Pico OPD: {peak_opd / NM_PER_UM:.2f} µm    |    {fps:.1f} fps",
+            f"Pico OPD: {peak_opd / NM_PER_UM:.2f} µm    |    "
+            f"{fps:.1f} fps    |    {lines_per_second:.0f} líneas/s",
         )
 
     def _apply_parameter(self, attribute: str, value: int) -> None:
