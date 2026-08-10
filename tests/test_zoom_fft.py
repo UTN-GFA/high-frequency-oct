@@ -104,3 +104,56 @@ def test_narrow_band_increases_sampling_density(api: WasatchAPI) -> None:
     narrow_step = float(api.opd[1] - api.opd[0])
 
     assert narrow_step < wide_step / 10.0
+
+
+def test_zoom_fft_transforms_a_whole_frame(api: WasatchAPI, interferogram) -> None:
+    """A 2-D frame yields one spectrum per line, matching line-by-line work."""
+    opds = (250e3, 300e3, 350e3)
+    frame = np.vstack([interferogram(api, opd) for opd in opds])
+
+    spectra = api.zoom_fft(frame)
+
+    assert spectra.shape == (len(opds), api.length_opd)
+    for index, opd in enumerate(opds):
+        single = api.zoom_fft(frame[index])
+        assert np.allclose(spectra[index], single)
+        assert abs(api.peak_opd(spectra[index])[0] - opd) <= api.min_opd
+
+
+def test_frame_flip_does_not_reorder_lines(api: WasatchAPI,
+                                           interferogram) -> None:
+    """Guard the ``axis=-1`` flip.
+
+    ``zoom_fft`` flips the pixel axis to pair each sample with its wavenumber.
+    A bare ``np.flip`` also reverses the line order of a 2-D frame, silently
+    swapping which line each peak belongs to, so the peaks are checked against
+    the order the lines were built in.
+    """
+    opds = (250e3, 350e3)
+    frame = np.vstack([interferogram(api, opd) for opd in opds])
+
+    peaks = api.peak_opds(api.zoom_fft(frame))
+
+    assert peaks[0] < peaks[1], "el orden de las líneas se invirtió"
+
+
+def test_peak_opds_matches_scalar_peak_opd(api: WasatchAPI,
+                                           interferogram) -> None:
+    """The vectorized peak finder agrees with the scalar one, line by line."""
+    frame = np.vstack([interferogram(api, opd) for opd in (250e3, 300e3)])
+    spectra = api.zoom_fft(frame)
+
+    assert np.array_equal(
+        api.peak_opds(spectra),
+        [api.peak_opd(spectrum)[0] for spectrum in spectra],
+    )
+
+
+def test_line_timestamps_are_spaced_by_line_time(api: WasatchAPI) -> None:
+    """Line times are equally spaced and end at the frame timestamp."""
+    frame_end = 10.0
+    times = api.line_timestamps(100, frame_end)
+
+    assert times[-1] == pytest.approx(frame_end)
+    assert len(times) == 100
+    assert np.allclose(np.diff(times), api.line_time * 1e-6)

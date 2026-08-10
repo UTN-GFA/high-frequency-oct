@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from PySide6 import QtCore, QtWidgets
 
-from src.gui import NM_PER_UM, TIME_WINDOW_S, MainWindow
+from src.gui import NM_PER_UM, REFRESH_MS, TIME_WINDOW_S, MainWindow
 from src.simulator import SimulatedWasatchAPI
 
 # Seconds of simulated acquisition per session; must exceed TIME_WINDOW_S so
@@ -87,6 +87,61 @@ def test_peak_trace_follows_simulated_modulation(session: dict) -> None:
     assert np.all(peak_y > low - 5.0)
     assert np.all(peak_y < high + 5.0)
     assert np.ptp(peak_y) > 10.0, "el pico no se mueve; la modulación se perdió"
+
+
+def test_peak_trace_has_one_point_per_line(session: dict) -> None:
+    """Plot 3 accumulates every line, not one point per frame.
+
+    Frames arrive at most every ``REFRESH_MS``, so a frame-per-point trace
+    could not hold more than a few hundred samples over the window; one point
+    per line puts it an order of magnitude higher.
+    """
+    api, (peak_x, _) = session["api"], session["peak"]
+    max_frames = TIME_WINDOW_S / (REFRESH_MS / 1000.0)
+
+    assert len(peak_x) > max_frames * 2, (
+        f"{len(peak_x)} puntos: parece uno por frame, no uno por línea"
+    )
+    assert api.nlines > 1
+
+
+def test_peak_trace_spacing_matches_line_time(session: dict) -> None:
+    """Consecutive samples within a frame are one line time apart."""
+    api, (peak_x, _) = session["api"], session["peak"]
+    line_period_s = api.line_time * 1e-6
+
+    # Gaps between frames are larger, so the within-frame spacing is the mode.
+    spacings = np.diff(np.sort(peak_x))
+    within_frame = spacings[spacings < line_period_s * 10]
+
+    assert len(within_frame) > 0
+    assert np.median(within_frame) == pytest.approx(line_period_s, rel=0.01)
+
+
+def test_peak_trace_resolves_intra_frame_motion(session: dict) -> None:
+    """Lines inside one frame differ, proving sub-frame motion is captured.
+
+    The mirror only moves ~1.3 µm during a frame, which is below the ~4.2 µm
+    bin of the full band, so every line would quantize to the same bin. The
+    band is narrowed first, which is exactly the case where per-line tracking
+    buys resolution over per-frame tracking.
+    """
+    api = session["api"]
+    api.min_opd, api.max_opd = 200e3, 400e3
+
+    try:
+        peaks = api.peak_opds(api.zoom_fft(api.snap()))
+
+        assert len(peaks) == api.nlines
+        assert np.ptp(peaks) > 0.0, "todas las líneas del frame dan el mismo pico"
+        assert len(np.unique(peaks)) > 2
+    finally:
+        api.min_opd, api.max_opd = None, None
+
+
+def test_status_bar_reports_line_rate(session: dict) -> None:
+    """The status bar surfaces the line rate, not just the frame rate."""
+    assert "líneas/s" in session["window"].statusBar().currentMessage()
 
 
 def test_opd_band_controls_drive_the_api(session: dict) -> None:
