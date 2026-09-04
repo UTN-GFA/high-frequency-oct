@@ -175,8 +175,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.line_spin = self._add_parameter(
             layout, "T. línea (µs)", (22,
                                       65535), self.api.line_time, "line_time",
-            layout, "T. línea (µs)", (22,
-                                      65535), self.api.line_time, "line_time",
         )
 
         layout.addSpacing(10)
@@ -244,7 +242,7 @@ class MainWindow(QtWidgets.QMainWindow):
         other so the band cannot invert.
         """
         floor_um = self.api.axial_resolution / NM_PER_UM
-        ceiling_um = self.api.full_max_opd / NM_PER_UM
+        ceiling_um = self.api.max_opd * 2 / NM_PER_UM
         minimum_um = self.api.min_opd / NM_PER_UM
         maximum_um = self.api.max_opd / NM_PER_UM
 

@@ -507,7 +507,7 @@ class WasatchAPI:
 
         _start_time = time.perf_counter()
         self.camera.wait_for_frame(since="lastread", nframes=nframes,
-                                   timeout=(None, 5.0))  # type: ignore
+                                   timeout=(None, 15.0))  # type: ignore
         _stop_time = time.perf_counter()
 
         rng = self.camera.get_new_images_range()

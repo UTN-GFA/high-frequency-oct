@@ -1,5 +1,3 @@
-
-import matplotlib.pyplot as plt
 import numpy as np
 from src.WasatchAPI import WasatchAPI
 
@@ -11,7 +9,7 @@ api.integration_time = 1
 
 initial_line_time = 25
 
-factor = 1  # 1, 4, 40, 400, 4000, 40000
+factor = 2  # 2, 4, 40, 400, 4000, 40000
 frequency = 40000 / factor
 
 api.line_time = initial_line_time * factor
