@@ -5,11 +5,11 @@ api = WasatchAPI()
 api.select_camera(api.list_cameras()[0])
 # api.min_opd = 0.5 * 1e6
 # api.max_opd = 0.9 * 1e6
-api.integration_time = 1
+api.integration_time = 48
 
-initial_line_time = 25
+initial_line_time = 50
 
-factor = 2  # 2, 4, 40, 400, 4000, 40000
+factor = 4  # 2, 4, 40, 400, 4000, 40000
 frequency = 40000 / factor
 
 api.line_time = initial_line_time * factor

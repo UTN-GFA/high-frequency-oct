@@ -534,7 +534,7 @@ class WasatchAPI:
                 timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
                 filename = f"acquisition_{timestamp}"
 
-            filepath = Path(f"data/{filename}.npy")
+            filepath = Path(f"data/{filename}")
             np.savez(filepath, frames=frames,
                      acquisition_time=measured_time_ms)
 
