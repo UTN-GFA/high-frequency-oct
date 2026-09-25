@@ -14,3 +14,5 @@ api.line_time = int(1e6 / frequency_hz / lines_per_period)
 acquisition_time = api.line_time * 100 * 8 - 1
 api.acquire(acquisition_time, filename=f"acq_{frequency_hz}")
 api.close_camera()
+
+# uv add jupyterlab --trusted-host pypi.org --trusted-host files.pythonhosted.org --trusted-host pypi.python.org

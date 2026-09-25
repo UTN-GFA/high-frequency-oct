@@ -16,7 +16,7 @@ from src.WasatchAPI import WasatchAPI
 
 #%% Inicialización
 api = WasatchAPI()
-api.min_opd = 3 * 1e6
+api.min_opd = 2 * 1e6
 api.max_opd = 4 * 1e6
 
 integration_time = 20
@@ -69,14 +69,14 @@ opds = api.opd[peaks]
 intensity_peaks = np.max(specters, axis=-1)
 
 #%% Gráficos
-for i, f in enumerate(np.flip(frequency)):
+for i, f in enumerate(frequency):
     #sc = plt.scatter(time[i,:], opds[i,:], c=intensity_peaks[i,:], cmap='viridis')
     #plt.colorbar(sc, label='Intensity')
     
     Y, X = np.meshgrid(api.opd, time[i,:])
     Z = specters[i]
     
-    plt.title(f"Freq. {f} Hz")
+    plt.title(f"Freq. {f} Hz, Gain=208, Offset=0, Int=5, Ltm=25")
     plt.contourf(X, Y, Z, cmap='RdBu')
     plt.colorbar(label='Intensity')
     plt.xlabel('Time [us]')
@@ -84,13 +84,13 @@ for i, f in enumerate(np.flip(frequency)):
     plt.show()
 
 #%%
-i = 0
-f = np.flip(frequency)[i]
+i = -1
+f = frequency[i]
 
 Y, X = np.meshgrid(api.opd, time[i,:])
 Z = specters[i]
 
-plt.title(f"Freq. {f} Hz")
+plt.title(f"Freq. {f} Hz, Gain=208, Offset=0, Int=5, Ltm=25")
 #plt.contourf(X, Y, Z, levels=, cmap='RdBu')
 plt.pcolormesh(X, Y, Z)
 plt.plot(time[i,:], opds[i,:],".-", c="red")
