@@ -1,25 +1,14 @@
-import numpy as np
 from src.WasatchAPI import WasatchAPI
 
 api = WasatchAPI()
 api.select_camera(api.list_cameras()[0])
-# api.min_opd = 0.5 * 1e6
-# api.max_opd = 0.9 * 1e6
-api.integration_time = 48
+api.integration_time = 20
 
-initial_line_time = 50
+frequency_hz = 1
 
-factor = 4  # 2, 4, 40, 400, 4000, 40000
-frequency = 40000 / factor
+periods_per_frame = .05
 
-api.line_time = initial_line_time * factor
+api.line_time = int(periods_per_frame / frequency_hz * 1e6)
 acquisition_time = api.line_time * 100 * 8 - 1
-api.acquire(acquisition_time, filename=f"acq_{frequency}")
-
-# frames, measured_time_ms = api.acquire(10000-1, save_data=True)
-# spectrum = api.zoom_fft(frames[0, 0, :])
-
-# plt.plot(api.wavenumber, frames[0, 0, :])
-# plt.show()
-# plt.plot(api.opd, spectrum)
-# plt.show()
+api.acquire(acquisition_time, filename=f"acq_{frequency_hz}")
+api.close_camera()
