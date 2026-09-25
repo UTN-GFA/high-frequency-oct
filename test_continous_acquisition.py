@@ -4,7 +4,7 @@ api = WasatchAPI()
 api.select_camera(api.list_cameras()[0])
 api.gain = 208
 api.offset = 0
-api.integration_time = 5
+api.integration_time = 10
 
 frequency_hz = 10000
 
