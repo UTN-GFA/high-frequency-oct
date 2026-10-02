@@ -84,13 +84,13 @@ for i, f in enumerate(frequency):
     plt.show()
 
 #%%
-i = -1
+i = -2
 f = frequency[i]
 
 Y, X = np.meshgrid(api.opd, time[i,:])
 Z = specters[i]
 
-plt.title(f"Freq. {f} Hz, Gain=208, Offset=0, Int=5, Ltm=25")
+plt.title(f"Freq. {f} Hz, Gain=207, Offset=0, Int=10, Ltm=25")
 #plt.contourf(X, Y, Z, levels=, cmap='RdBu')
 plt.pcolormesh(X, Y, Z)
 plt.plot(time[i,:], opds[i,:],".-", c="red")

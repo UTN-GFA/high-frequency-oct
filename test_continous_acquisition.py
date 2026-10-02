@@ -2,17 +2,19 @@ from src.WasatchAPI import WasatchAPI
 
 api = WasatchAPI()
 api.select_camera(api.list_cameras()[0])
-api.gain = 194
+api.gain = 207
 api.offset = 0
-api.integration_time = 30
+api.integration_time = 10
 
 frequency_hz = 1000
 
-lines_per_period = 4
+sweep = [4, 10, 20, 40]
 
-api.line_time = int(1e6 / frequency_hz / lines_per_period)
-acquisition_time = api.line_time * 100 * 8 - 1
-api.acquire(acquisition_time, filename=f"acq_{frequency_hz}")
+for lines_per_period in sweep:
+    api.line_time = int(1e6 / frequency_hz / lines_per_period)
+    acquisition_time = api.line_time * 100 * 8 - 1
+    api.acquire(acquisition_time,
+                filename=f"acq_{frequency_hz}hz_{api.line_time}us")
 api.close_camera()
 
-# uv add jupyterlab --trusted-host pypi.org --trusted-host files.pythonhosted.org --trusted-host pypi.python.org
+# uv add spyder-kernels --trusted-host pypi.org --trusted-host files.pythonhosted.org --trusted-host pypi.python.org

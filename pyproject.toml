@@ -5,12 +5,11 @@ description = "OCT spectrometer control and real-time signal visualization"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
-    "ipykernel>=7.3.0",
-    "jupyterlab>=4.6.4",
     "matplotlib>=3.11.0",
     "pylablib-lightweight>=1.4.3",
     "pyqtgraph>=0.13.7",
     "pyside6>=6.11.1",
+    "spyder-kernels==3.0.*",
 ]
 
 [dependency-groups]
