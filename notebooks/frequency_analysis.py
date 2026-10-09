@@ -68,29 +68,15 @@ peaks = np.argmax(specters, axis=-1)
 opds = api.opd[peaks]
 intensity_peaks = np.max(specters, axis=-1)
 
-#%% Gráficos
-for i, f in enumerate(frequency):
-    #sc = plt.scatter(time[i,:], opds[i,:], c=intensity_peaks[i,:], cmap='viridis')
-    #plt.colorbar(sc, label='Intensity')
-    
-    Y, X = np.meshgrid(api.opd, time[i,:])
-    Z = specters[i]
-    
-    plt.title(f"Freq. {f} Hz, Gain=208, Offset=0, Int=5, Ltm=25")
-    plt.contourf(X, Y, Z, cmap='RdBu')
-    plt.colorbar(label='Intensity')
-    plt.xlabel('Time [us]')
-    plt.ylabel('OPD [nm]')
-    plt.show()
-
 #%%
-i = -1
+i = 3
 f = frequency[i]
+l = line_time[i]
 
 Y, X = np.meshgrid(api.opd, time[i,:])
 Z = specters[i]
 
-plt.title(f"Freq. {f} Hz, Gain=208, Offset=0, Int=5, Ltm=25")
+plt.title(f"Freq={f}Hz, Gain=194, Offset=0, Int=30, Ltm={l}")
 #plt.contourf(X, Y, Z, levels=, cmap='RdBu')
 plt.pcolormesh(X, Y, Z)
 plt.plot(time[i,:], opds[i,:],".-", c="red")
