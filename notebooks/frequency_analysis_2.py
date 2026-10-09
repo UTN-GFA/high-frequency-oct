@@ -16,24 +16,33 @@ from src.WasatchAPI import WasatchAPI
 
 #%% Inicialización
 api = WasatchAPI()
-api.min_opd = 1.5 * 1e6
-api.max_opd = 8 * 1e6
+api.min_opd = 2.8 * 1e6
+api.max_opd = 3.8 * 1e6
 
 integration_time_us = 10
-frequency_hz = 1000
-lines_per_period = np.array([4, 10, 20, 40])
+frequency_hz = np.array([1, 10, 100])
+lines_per_period = np.array([16, 32, 64, 125, 250])
 
-line_time_us = 1e6 / frequency_hz / lines_per_period
-acquisition_time_us = line_time_us * 100 * 8
+line_time_us = 1e6 / (frequency_hz.reshape(-1, 1) * lines_per_period.reshape(1, -1))
 
-time = np.zeros((5, 800))
-for i, t in enumerate(acquisition_time_us):
-    time[i] = np.arange(t, step=line_time_us[i])
+npixels = 2048
+nlines = 100 * 8
+
+acquisition_time_us = line_time_us * nlines
+
+nfreqs = len(frequency_hz)
+nsweeps = len(lines_per_period)
+
+time = np.zeros((nfreqs, nsweeps, nlines))
+for i in range(nfreqs):
+    for j in range(nsweeps):
+        time[i,j,:] = np.arange(acquisition_time_us[i,j], step=line_time_us[i,j])
 
 #%% Cargar datos
-intensities = np.zeros((5, 800, 2048))
-for i, l in enumerate(line_time_us):
-    intensities[i,:,:] = np.load(f"data/acq_{frequency_hz}hz_{int(l)}us.npz")["frames"].reshape(-1, 2048)
+intensities = np.zeros((nfreqs, nsweeps, nlines, npixels))
+for i, f in enumerate(frequency_hz):
+    for j, l in enumerate(line_time_us[i,:]):
+        intensities[i,j,:] = np.load(f"data/acq_{f}hz_{int(l)}us.npz")["frames"].reshape(-1, npixels)
 
 #%% Calcular espectro y picos
 def czt(api: WasatchAPI, signal, axis=-1) -> np.ndarray:
@@ -67,32 +76,19 @@ peaks = np.argmax(specters, axis=-1)
 opds = api.opd[peaks]
 intensity_peaks = np.max(specters, axis=-1)
 
-#%% Gráficos
-for i, f in enumerate(frequency):
-    #sc = plt.scatter(time[i,:], opds[i,:], c=intensity_peaks[i,:], cmap='viridis')
-    #plt.colorbar(sc, label='Intensity')
-    
-    Y, X = np.meshgrid(api.opd, time[i,:])
-    Z = specters[i]
-    
-    plt.title(f"Freq. {f} Hz, Gain=208, Offset=0, Int=5, Ltm=25")
-    plt.contourf(X, Y, Z, cmap='RdBu')
-    plt.colorbar(label='Intensity')
-    plt.xlabel('Time [us]')
-    plt.ylabel('OPD [nm]')
-    plt.show()
-
 #%%
-i = 3
-l = line_time_us[i]
+i = 2
+j = 4
+f = frequency_hz[i]
+l = line_time_us[i, j]
 
-Y, X = np.meshgrid(api.opd, time[i,:])
-Z = specters[i]
+Y, X = np.meshgrid(api.opd, time[i,j,:])
+Z = specters[i,j]
 
-plt.title(f"Freq. 1000 Hz, Gain=207, Offset=0, Int=10, Ltm={l}")
+plt.title(f"Freq={f}Hz, Gain=207, Offset=0, Int=23, Ltm={l}")
 #plt.contourf(X, Y, Z, levels=, cmap='RdBu')
 plt.pcolormesh(X, Y, Z)
-plt.plot(time[i,:], opds[i,:],".-", c="red")
+plt.plot(time[i,j,:], opds[i,j,:],".", c="red")
 plt.colorbar(label='Intensity')
 plt.xlabel('Time [us]')
 plt.ylabel('OPD [nm]')

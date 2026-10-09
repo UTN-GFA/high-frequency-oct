@@ -158,7 +158,7 @@ class WasatchAPI:
         """
         if self._max_opd is not None:
             return self._max_opd
-        return np.pi / self.wavenumber_step
+        return np.pi / (2 * self.wavenumber_step)
 
     @max_opd.setter
     def max_opd(self, max_opd_nm: float | None) -> None:
