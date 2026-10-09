@@ -16,8 +16,8 @@ from src.WasatchAPI import WasatchAPI
 
 #%% Inicialización
 api = WasatchAPI()
-api.min_opd = 1.5 * 1e6
-api.max_opd = 8 * 1e6
+api.opd_min = 1 * 1e6
+api.opd_max = 3 * 1e6
 
 integration_time_us = 10
 frequency_hz = 1000
@@ -46,14 +46,14 @@ def czt(api: WasatchAPI, signal, axis=-1) -> np.ndarray:
     """
     signal_eqspaced = interp1d(
         api.wavenumber, np.flip(np.asarray(signal), axis=-1),
-    )(api.wavenumber_eqspaced)
+    )(api.wavenumber_us)
 
     fs = 1.0 / api.wavenumber_step
     spectrum = np.abs(
         zoom_fft(
             signal_eqspaced,
-            [api.min_opd / (2 * np.pi), api.max_opd / (2 * np.pi)],
-            api.length_opd,
+            [api.opd_min / (2 * np.pi), api.opd_max / (2 * np.pi)],
+            api.opd_length,
             fs=fs,
             endpoint=False,
             axis=axis
@@ -67,23 +67,8 @@ peaks = np.argmax(specters, axis=-1)
 opds = api.opd[peaks]
 intensity_peaks = np.max(specters, axis=-1)
 
-#%% Gráficos
-for i, f in enumerate(frequency):
-    #sc = plt.scatter(time[i,:], opds[i,:], c=intensity_peaks[i,:], cmap='viridis')
-    #plt.colorbar(sc, label='Intensity')
-    
-    Y, X = np.meshgrid(api.opd, time[i,:])
-    Z = specters[i]
-    
-    plt.title(f"Freq. {f} Hz, Gain=208, Offset=0, Int=5, Ltm=25")
-    plt.contourf(X, Y, Z, cmap='RdBu')
-    plt.colorbar(label='Intensity')
-    plt.xlabel('Time [us]')
-    plt.ylabel('OPD [nm]')
-    plt.show()
-
 #%%
-i = 3
+i = 0
 l = line_time_us[i]
 
 Y, X = np.meshgrid(api.opd, time[i,:])
