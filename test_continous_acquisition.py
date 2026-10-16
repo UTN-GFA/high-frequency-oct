@@ -2,11 +2,11 @@ from src.WasatchAPI import WasatchAPI
 
 api = WasatchAPI()
 api.select_camera(api.list_cameras()[0])
-api.gain = 207
+api.gain = 208
 api.offset = 0
-api.integration_time = 38
+api.integration_time = 40
 
-frequency_hz = 100
+frequency_hz = 500
 
 sweep = [16, 32, 64, 125, 250]
 

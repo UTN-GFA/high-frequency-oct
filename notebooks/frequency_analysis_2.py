@@ -16,16 +16,13 @@ from src.WasatchAPI import WasatchAPI
 
 # %% Inicialización
 api = WasatchAPI()
-<< << << < HEAD
-api.min_opd = 2.8 * 1e6
-api.max_opd = 3.8 * 1e6
-== == == =
-api.opd_min = 1 * 1e6
-api.opd_max = 3 * 1e6
->>>>>> > b1b7bf819768eb1113e83466940a7f30c88624c0
+
+api.min_opd = 1.95 * 1e6
+api.max_opd = 2.00 * 1e6
+api.axial_resolution = .01 * 1e3
 
 integration_time_us = 10
-frequency_hz = np.array([1, 10, 100])
+frequency_hz = np.array([1, 10, 100, 500, 1000])
 lines_per_period = np.array([16, 32, 64, 125, 250])
 
 line_time_us = 1e6 / (frequency_hz.reshape(-1, 1) *
@@ -45,68 +42,41 @@ for i in range(nfreqs):
         time[i, j, :] = np.arange(
             acquisition_time_us[i, j], step=line_time_us[i, j])
 
-# %% Cargar datos
+# % Cargar datos
 intensities = np.zeros((nfreqs, nsweeps, nlines, npixels))
 for i, f in enumerate(frequency_hz):
     for j, l in enumerate(line_time_us[i, :]):
         intensities[i, j, :] = np.load(
-            f"data/acq_{f}hz_{int(l)}us.npz")["frames"].reshape(-1, npixels)
+            f"data/acq_{f}hz_{max(int(l), 25)}us.npz")["frames"].reshape(-1, npixels)
 
-# %% Calcular espectro y picos
-
-
-def czt(api: WasatchAPI, signal, axis=-1) -> np.ndarray:
-    """Compute the optical path difference (OPD) spectrum from irradiance.
-
-    Resamples the interferogram onto a uniform wavenumber grid and applies
-    ``scipy.signal.zoom_fft`` to extract the OPD spectrum over the analysed
-    band ``[min_opd, max_opd)``.
-
-    """
-    signal_eqspaced = interp1d(
-        api.wavenumber, np.flip(np.asarray(signal), axis=-1),
-    )(api.wavenumber_us)
-
-    fs = 1.0 / api.wavenumber_step
-    spectrum = np.abs(
-        zoom_fft(
-            signal_eqspaced,
-            [api.opd_min / (2 * np.pi), api.opd_max / (2 * np.pi)],
-            api.opd_length,
-            fs=fs,
-            endpoint=False,
-            axis=axis
-        )
-    )
-
-    return spectrum
-
-
-specters = czt(api, intensities, axis=-1)
+# % Calcular espectro y picos
+specters = api.zoom_fft(intensities, axis=-1)
 peaks = np.argmax(specters, axis=-1)
 opds = api.opd[peaks]
 intensity_peaks = np.max(specters, axis=-1)
 
-# %%
-i = 2
-j = 4
+# %
+i = 3
+j = 1
 f = frequency_hz[i]
-l = line_time_us[i, j]
+l = max(line_time_us[i, j], 25)
 
 Y, X = np.meshgrid(api.opd, time[i, j, :])
 Z = specters[i, j]
 
-plt.title(f"Freq={f}Hz, Gain=207, Offset=0, Int=23, Ltm={l}")
+plt.clf()
+plt.title(f"Freq={f}Hz, Gain=208, Offset=0, Int=40, Ltm={max(l, 25)}, fs={1e6/l}Hz")
 # plt.contourf(X, Y, Z, levels=, cmap='RdBu')
 plt.pcolormesh(X, Y, Z)
 plt.plot(time[i, j, :], opds[i, j, :], ".", c="red")
+#plt.ylim(1.9e6, 2.1e6)
 plt.colorbar(label='Intensity')
 plt.xlabel('Time [us]')
 plt.ylabel('OPD [nm]')
 plt.show()
 
 # %%
-diff = np.diff(api.opd)
+np.diff(api.opd)
 
 # %%
 fft = np.abs(np.fft.fft(opds[i, :]))
