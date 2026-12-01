@@ -1,9 +1,9 @@
 ---
 title: Procesamiento
 status: Revisado
-date: 2026-11-27
+date: 2026-12-01
 author: Claude (agente de diseño)
-version: 0.2
+version: 0.3
 ---
 
 # Especificación de Diseño de Software: Procesamiento
@@ -105,13 +105,13 @@ flowchart TD
     respaldo --> construir
     valida -->|Sí| publicar["Emitir configChanged y processorChanged"]
     publicar --> worker["El worker toma el Processor nuevo antes del siguiente frame"]
-    worker --> proc["process(frame): float64 → k uniforme → CZT complex64 → módulo/n_k en float64 → argmax"]
+    worker --> proc["process(frame): k uniforme en float64 → resta de fondo → CZT complex64 → módulo/n_k en float64 → argmax"]
     proc --> salida["ProcessedFrame (inmutable)"]
     salida --> proc
     publicar -->|set_config o nuevo eje| construir
 ```
 
-- La construcción del `Processor` corre en el hilo de la interfaz porque tarda entre 0,7 y 2,2 ms (medido, ver [A8](#a8-costo-y-presupuesto-de-rendimiento)).
+- La construcción del `Processor` corre en el hilo de la interfaz porque tarda entre 1 y 3,4 ms, y hasta 4,6 ms a batería (medido en F1b, ver [A8](#a8-costo-y-presupuesto-de-rendimiento)).
 - `process()` corre en el hilo de quien lo llama: el worker de la vista en vivo, el de la medición o el hilo principal de una notebook.
 - El `Processor` nunca se modifica: cada cambio de configuración o de eje crea uno nuevo. Un frame que ya se estaba procesando termina con el anterior, y su `ProcessedFrame.resolved` lo identifica.
 
@@ -178,15 +178,19 @@ src/hfoct/
     ├── __init__.py          API pública (lo listado en Interfaces Internas)
     ├── errors.py            ProcessingError y derivadas                  (Model)
     ├── axis.py              SpectralAxis                                  (Model)
-    ├── config.py            ProcessingConfig, ResolvedConfig              (Model)
-    ├── processor.py         Processor, ProcessedFrame, Peaks, PROCESSING_VERSION (Model)
+    ├── config.py            ProcessingConfig, ResolvedConfig, MAX_LENGTH_OPD (Model)
+    ├── background.py        BackgroundReference                           (Model)
+    ├── czt.py               ChirpZ: CZT de Bluestein precalculada en complex64 (Model, interno)
+    ├── processor.py         Processor, ProcessedFrame, Peaks, PROCESSING_VERSION, FRAME_MEAN_LINES (Model)
     └── session.py           ProcessingSession                             (ViewModel)
 tests/
 └── processing/
-    ├── conftest.py          Eje λ con la calibración real y fábrica de interferogramas sintéticos
+    ├── conftest.py          Eje λ con la calibración real y un Processor por defecto
+    ├── synthetic.py         Calibración actual, interferogramas sintéticos y frames
     ├── test_axis.py         k uniforme, OPD máxima, resolución del detector, ejes inválidos
     ├── test_config.py       Validaciones, valores por defecto, avisos, with_opd_step, to_dict/from_dict
-    ├── test_processor.py    OPD recuperada, referencia NUDFT, CZT contra ZoomFFT (≤ 1·10⁻⁵), ventanas de frame_mean, frame = arreglos, orden de líneas, NaN, hilos
+    ├── test_background.py   from_lines, E7, matches, to_dict/from_dict
+    ├── test_processor.py    OPD recuperada, CZT contra ZoomFFT (≤ 1·10⁻⁵), resta de fondo, ventanas de frame_mean, frame = arreglos, orden de líneas, NaN, hilos
     └── test_session.py      pytest-qt: estados, señales, reconstrucción y respaldo
 scripts/
 └── bench_processing.py      Benchmark del presupuesto de rendimiento
@@ -200,7 +204,7 @@ scripts/
 - **Arreglos de solo lectura.** Todo arreglo que sale del Model se marca `flags.writeable = False`.
 - **Igualdad por identidad.** `SpectralAxis`, `ResolvedConfig` y `ProcessedFrame` contienen arreglos, así que se declaran con `eq=False`: el `==` de un dataclass con `ndarray` lanza un error. `ProcessingConfig` solo tiene escalares y sí compara por valor.
 - **Un solo camino de cálculo.** `process(frame)` es exactamente `peaks(spectra(frame.lines))`. Ninguna variante "rápida" para la vista.
-- **Precisión.** Remuestreo, módulo y pico en float64; la transformada en `complex64`, con una CZT propia ([decisión](#registro-de-decisiones)). La aplicación y las notebooks usan el mismo camino.
+- **Precisión.** Remuestreo, resta de fondo y pico en float64; la transformada en `complex64`, con una CZT propia ([decisión](#registro-de-decisiones)). El módulo se calcula sobre el resultado `complex64` y se entrega en float64. La aplicación y las notebooks usan el mismo camino.
 - **Sin registro por frame.** Se registra con `logging` (nivel DEBUG) solo al construir un `Processor`, con la configuración resuelta.
 
 ### Estructuras de Datos
@@ -224,10 +228,10 @@ Métodos:
 
 | Método | Descripción |
 |--------|-------------|
-| `__post_init__()` | Validaciones que no dependen del eje (C1–C4 y C7 de la [tabla de errores](#manejo-de-errores-y-tolerancia-a-fallos)) |
+| `__post_init__()` | Validaciones que no dependen del eje (C1–C4 y C8 de la [tabla de errores](#manejo-de-errores-y-tolerancia-a-fallos)), incluidos los tipos. Guarda los números como `float` (y `length_opd` como `int`), para que dos configuraciones iguales comparen iguales |
 | `resolve(axis: SpectralAxis) -> ResolvedConfig` | Completa los `None`, aplica C5–C6 y calcula los avisos |
-| `with_opd_step(opd_step_nm, min_opd_nm, max_opd_nm, **others) -> ProcessingConfig` *(classmethod)* | Reemplaza al setter `axial_resolution`. Exige la banda explícita y usa `length_opd = ceil((max − min) / paso)`, así que el paso real es ≤ al pedido |
-| `to_dict() -> dict` / `from_dict(data) -> ProcessingConfig` | Claves iguales a los campos. `from_dict` lanza `ProcessingConfigError` ante claves desconocidas o tipos inválidos |
+| `with_opd_step(opd_step_nm, min_opd_nm, max_opd_nm, **others) -> ProcessingConfig` *(classmethod)* | Reemplaza al setter `axial_resolution`. Exige la banda explícita y usa `length_opd = ceil((max − min) / paso)`, así que el paso real es ≤ al pedido. Un cociente exacto que el redondeo deja apenas por encima de un entero (18 000,000 000 000 004) no suma un bin |
+| `to_dict() -> dict` / `from_dict(data) -> ProcessingConfig` | Claves iguales a los campos. `from_dict` lanza `ProcessingConfigError` (C7) ante claves desconocidas o tipos inválidos; las claves que faltan toman su valor por defecto |
 
 #### `BackgroundReference` (frozen)
 
@@ -243,7 +247,7 @@ Espectro de fondo por píxel, capturado con el brazo de muestra tapado. Es un da
 
 | Método | Descripción |
 |--------|-------------|
-| `from_lines(lines, *, settings, camera_id, captured_at=None) -> BackgroundReference` *(classmethod)* | Promedia `lines (..., n_pixels)` sobre todas las dimensiones menos la última. `captured_at=None` usa la hora actual. Lanza `ProcessingInputError` (E7) si la forma no corresponde o hay valores no finitos |
+| `from_lines(lines, *, settings, camera_id, captured_at=None, n_pixels=None) -> BackgroundReference` *(classmethod)* | Promedia `lines (..., n_pixels)` sobre todas las dimensiones menos la última (un arreglo 1-D es una línea). `captured_at=None` usa la hora actual con la zona horaria local. `n_pixels`, si se da, es el largo esperado de cada línea. Lanza `ProcessingInputError` (E7) si la forma no corresponde o hay valores no finitos |
 | `matches(settings: SensorSettings) -> bool` | `settings == self.settings`. Si no coincide, el fondo puede no corresponder a la señal: el fondo depende del tiempo de integración, la ganancia y el *offset*, y el *line time* cambia la profundidad de bit |
 | `to_dict() -> dict` / `from_dict(data) -> BackgroundReference` | Escalares, `settings` y `counts` como lista. Adquisición puede guardar `counts` como arreglo nativo de su formato |
 
@@ -263,6 +267,7 @@ Depende solo de `wavelength_nm`. Se construye con `SpectralAxis.from_wavelength(
 | `max_depth_nm` | `float` | `max_opd_limit_nm / 2` = 3,4065·10⁶ nm |
 | `natural_bin_nm` | `float` | `2π / (n_k·δk)` = 8322 nm |
 | `detector_resolution_nm` | `float` | `7,582 / Δk` = 10 047 nm |
+| `n_pixels`, `k_span_rad_per_nm` *(propiedades)* | `int`, `float` | Píxeles y `Δk = k_max − k_min` |
 
 #### `ResolvedConfig` (frozen)
 
@@ -279,7 +284,7 @@ Configuración concreta más los valores derivados. Es lo que muestra Visualizac
 | `dc_floor_nm` | `float` | `dc_rejection_factor × axial_resolution_nm` |
 | `max_opd_limit_nm`, `max_depth_nm`, `natural_bin_nm` | `float` | Copiados de `SpectralAxis` para mostrarlos juntos |
 | `warnings` | `tuple[str, ...]` | Avisos en español (W1–W2 de la [tabla de errores](#manejo-de-errores-y-tolerancia-a-fallos)) |
-| `to_dict()` | método | Escalares y `config.to_dict()`, sin el eje OPD (se reconstruye) |
+| `to_dict()` | método | Escalares, `config.to_dict()` y `warnings` como lista, sin el eje OPD (se reconstruye) |
 
 #### `ProcessedFrame` (frozen)
 
@@ -388,7 +393,7 @@ Su altura relativa al reflector es del orden de `1/visibilidad`.
 
 El entregable 1 aplica (a), con el factor en unidades de FWHM, y (c), según `background_mode`. Además expone `peak_index` para detectar picos en el borde. **No resta la media de cada línea** (b).
 
-La resta de fondo es el primer paso del pipeline: `y = float64(lines) − B`, antes del remuestreo.
+La resta de fondo equivale a `y = float64(lines) − B` antes del remuestreo. Como el remuestreo lineal y la media por ventanas son lineales, la implementación remuestrea primero y resta el fondo ya en k uniforme: el resultado es el mismo salvo el redondeo, y el fondo de referencia se remuestrea una sola vez, al construir el `Processor` ([decisión](#registro-de-decisiones)).
 
 | `background_mode` | `B` | Cuándo sirve |
 |-------------------|-----|--------------|
@@ -435,27 +440,29 @@ La resta de fondo es el primer paso del pipeline: `y = float64(lines) − B`, an
 | Actual (`interp1d` + `zoom_fft()`), `length_opd` = 2048 | 26,5 ms | 47,6 ms | ≈ 3800 |
 | Propuesto (gather + `ZoomFFT`), `length_opd` = 2048, 5 corridas | 27–41 ms (mínimo 15,6) | 45–62 ms | 2400–3700 |
 | Propuesto, `length_opd` = 18 000 | 137–174 ms | 172–217 ms | ≈ 600 |
-| Adoptado: gather + CZT propia en `complex64`, `length_opd` = 2048 (estimado) | 16–25 ms | 27–37 ms | 4000–6200 |
-| Adoptado, `length_opd` = 18 000 (estimado) | 74–94 ms | 93–117 ms | ≈ 1200 |
+| Adoptado (F1b): `process(frame)` con gather + CZT propia en `complex64`, `length_opd` = 2048, corrida 1 | 21,1 ms | 38,1 ms | ≈ 4700 |
+| Adoptado (F1b), `length_opd` = 2048, corridas 2–7, a batería y con la CPU compartida | 36,6–43,0 ms (mínimo por llamada ≈ 8,5) | 46,9–58,5 ms | 2300–2700 |
+| Adoptado (F1b), `length_opd` = 8192: corrida 1 / corridas 2–7 | 50,6 / 82–94 ms | 105 / 103–126 ms | ≈ 2000 / 1100 |
+| Adoptado (F1b), `length_opd` = 18 000 (1,2–3,0 mm con 100 nm): corrida 1 / corridas 2–7 | 93,0 / 136–161 ms | 193 / 161–213 ms | ≈ 1100 / 620–740 |
 | Variante: NUDFT matricial `complex64`, `length_opd` = 2048 | 29,8 ms | 34,8 ms | — |
 
-Las filas estimadas escalan los tiempos medidos por la proporción que ahorra la CZT en la suma de los pasos (de 16,3 a 9,8 ms con 2048 bins, y de 84 a 46 ms con 18 000). El precálculo casi no cambia el tiempo, porque domina la transformada. Su valor está en no repetir trabajo y en fijar un único camino de cálculo.
+Las filas «Adoptado (F1b)» son mediciones de `scripts/bench_processing.py` sobre la implementación, con `background_mode = "reference"`, el 2026-12-01, en la misma portátil (Windows 11 Pro 10.0.26300). Reemplazan a las estimaciones de la versión 0.2 (16–25 ms y 27–37 ms con 2048 bins; 74–94 ms y 93–117 ms con 18 000). La corrida 1 se hizo con la máquina más libre; en las corridas 2–7 la portátil estaba a batería (`Win32_Battery` en descarga, 1,3 GHz) y otros procesos (otro agente en paralelo y el antivirus) ocupaban entre el 40 y el 70 % de la CPU. El mínimo por llamada (≈ 8,5 ms) muestra que la diferencia es de la máquina y no del cálculo. Error de la CZT contra `ZoomFFT`, relativo al máximo de cada línea: 5,5·10⁻⁷ (2048), 6,5·10⁻⁷ (8192) y 2,3·10⁻⁷ (18 000). Construcción del `Processor`: 1,0 / 2,4 / 3,4 ms en la corrida 1, con el `exp` complejo, y 2,1–2,3 / 3,2–3,4 / 2,0–4,6 ms a batería, ya con los *chirps* calculados con `cos` y `sin` en lugar del `exp` complejo (cinco veces más rápido con 18 000 bins). El precálculo casi no cambia el tiempo de `process()`, porque domina la transformada. Su valor está en no repetir trabajo y en fijar un único camino de cálculo.
 
 **Presupuesto**, para la PC del laboratorio:
 
 | Id | Criterio | Motivo |
 |----|----------|--------|
 | B1 | Vista en vivo: 100 líneas con `length_opd` = 2048 en una mediana ≤ 25 ms y un p95 ≤ 50 ms | Con el refresco por defecto de 20 Hz (50 ms), el procesamiento (≤ 25 ms) y el dibujo (G1 de [Visualización](visualizacion.md#a8-costo-de-dibujo), ≤ 15 ms) comparten el GIL y suman 40 ms de mediana: el 80 % del período, con 10 ms de margen. Con un p95 de un período, se descarta como mucho un frame |
-| B2 | Medición con procesamiento en línea solo si `t_p95 ≤ 0,8 × 100 × line_time_us·10⁻⁶`. Si no, Adquisición guarda la señal cruda y procesa después | Con `ZoomFFT` exigía `line_time` ≥ 560–780 µs en esta portátil; con la CZT se esperan 340–460 µs. La cámara llega a 25 µs (40 000 líneas/s) |
+| B2 | Medición con procesamiento en línea solo si `t_p95 ≤ 0,8 × 100 × line_time_us·10⁻⁶`. Si no, Adquisición guarda la señal cruda y procesa después | Con `ZoomFFT` exigía `line_time` ≥ 560–780 µs en esta portátil; con la CZT, medido en F1b, ≥ 480 µs (corrida 1) o 590–730 µs (a batería). La cámara llega a 25 µs (40 000 líneas/s) |
 | B3 | Construir un `Processor` en ≤ 5 ms | Corre en el hilo de la interfaz |
 
-**Con `ZoomFFT` en float64, esta portátil no cumplía B1.** Por eso el entregable 1 usa la CZT propia en `complex64` (decidido por el usuario el 2026-11-27): divide por dos la transformada, con un error relativo de 2·10⁻⁷. Las estimaciones dan una mediana de 16–25 ms y un p95 de 27–37 ms, que cumplen B1, aunque justo. La PC del laboratorio es parecida a la portátil; si tampoco lo cumple, se baja la tasa de refresco (la vista descarta frames) o se reduce `length_opd`.
+**Con `ZoomFFT` en float64, esta portátil no cumplía B1.** Por eso el entregable 1 usa la CZT propia en `complex64` (decidido por el usuario el 2026-11-27): divide por dos la transformada, con un error relativo de 2·10⁻⁷. **Medido en F1b:** la corrida 1 dio una mediana de 21,1 ms y un p95 de 38,1 ms, que cumplen B1; a batería y con la CPU compartida, 37–43 ms y 47–58 ms, que no lo cumplen. B3 se cumplió en todas las corridas después de optimizar los *chirps* (≤ 4,6 ms de mediana). Hay que repetir el benchmark con cargador y la máquina libre, y en la PC del laboratorio ([tema abierto](#temas-abiertos)). Si la PC del laboratorio no cumple B1, se baja la tasa de refresco (la vista descarta frames) o se reduce `length_opd`.
 
-**Benchmark propuesto (`scripts/bench_processing.py`).**
+**Benchmark (`scripts/bench_processing.py`).**
 
-1. Construye un `Processor` con el eje λ del simulador (la misma calibración) para `length_opd` ∈ {2048, 8192, 18 000}.
-2. Genera un frame de 100 × 2048 `uint16` con el simulador.
-3. Hace 20 repeticiones de calentamiento y 200 medidas de `process(frame)` con `perf_counter`.
+1. Construye un `Processor` con el eje λ de la calibración actual para `length_opd` ∈ {2048, 8192, 18 000}: la banda por defecto con 2048 y 8192 bins, y 1,2–3,0 mm con un paso de 100 nm (18 000 bins). Mide la mediana y el máximo de 20 construcciones.
+2. Genera sus propios frames de 100 × 2048 `uint16`, como el simulador: fuente gaussiana sobre un pedestal y franjas con una OPD que oscila entre líneas, más ruido. (En F1b el simulador de Espectrómetro todavía no existía en la rama.)
+3. Hace 20 repeticiones de calentamiento y 200 medidas de `process(frame)` con `perf_counter`, con `background_mode = "reference"` (se cambia con `--background`).
 4. Informa la mediana, el p95, las líneas/s, el tiempo de construcción, la CPU, las versiones de numpy y scipy y el error relativo de la CZT contra `scipy.signal.ZoomFFT`.
 5. Con `--check` devuelve 1 si no se cumplen B1 o B3.
 
@@ -498,7 +505,7 @@ Las pruebas de pytest no miden tiempos, para que no fallen al azar.
 
 ### Manejo de Errores y Tolerancia a Fallos
 
-Jerarquía: `ProcessingError(HfoctError)`, con `ProcessingConfigError(ProcessingError)` e `ProcessingInputError(ProcessingError)`. `ProcessingConfigError` tiene `field: str`, el nombre del campo en inglés para que la vista marque el control, y un mensaje en español.
+Jerarquía: `ProcessingError(HfoctError)`, con `ProcessingConfigError(ProcessingError, ValueError)` e `ProcessingInputError(ProcessingError, ValueError)`, como `InvalidSettingsError` de Espectrómetro. `ProcessingConfigError` tiene `field: str`, el nombre del campo en inglés para que la vista marque el control, y un mensaje en español.
 
 | Id | Situación | Comportamiento |
 |----|-----------|----------------|
@@ -517,7 +524,7 @@ Jerarquía: `ProcessingError(HfoctError)`, con `ProcessingConfigError(Processing
 | W2 | `min_opd_nm` < `dc_floor_nm` | Aviso: la banda incluye el lóbulo de DC |
 | E1 | `wavelength_nm` no es 1-D, tiene menos de 2 elementos o valores no finitos o ≤ 0, o no es estrictamente creciente | `ProcessingInputError` en `SpectralAxis.from_wavelength()` |
 | E2 | `lines.shape[-1] ≠ n_pixels`, o un arreglo complejo o no numérico | `ProcessingInputError` en `process()`, `spectra()` y `resample()` |
-| E3 | Línea con `NaN` o `inf` (solo en entradas float de las notebooks) | Su fila de `spectra` queda `NaN`, y `peak_opd_nm` y `peak_amplitude` también. Sin excepción |
+| E3 | Línea con `NaN` o `inf` (solo en entradas float de las notebooks) | Su fila de `spectra` queda `NaN`, y `peak_opd_nm` y `peak_amplitude` también (`peak_index` queda en 0, sin significado). Sin excepción. Con `"frame_mean"`, la media de la ventana ignora esas líneas, así que las demás no se afectan |
 | E4 | Frame sin líneas | `ProcessedFrame` con arreglos de 0 filas |
 | E5 | Pico en el borde (`peak_index` 0 o `length_opd − 1`) | Se conserva el valor. **Limitación conocida:** el máximo real puede estar fuera de la banda o ser el faldón de DC (A5). Visualización puede marcarlo |
 | E6 | Arreglo enorme en una notebook (p. ej. 5200 líneas con `length_opd` = 18 000) | `spectra()` procesa en bloques de `chunk_lines` (por defecto 1024) para acotar la memoria transitoria. El resultado completo igual ocupa `n·length_opd·8` bytes; un `MemoryError` se propaga |
@@ -589,6 +596,12 @@ sequenceDiagram
 | `background_mode = "none"` por defecto en `ProcessingConfig` | El modelo no puede suponer que existe una referencia. La vista avisa los picos en el borde y propone capturar el fondo |
 | `"frame_mean"` en ventanas de 100 líneas, el bloque, en todos los usos. Decidido por el usuario el 2026-11-27 | Con la media de toda la entrada, la vista (100 líneas) y una toma (N líneas) daban resultados distintos, y la memoria dependía del largo de la toma ([A5](#a5-rechazo-de-dc)) |
 | A3–A5 aprobadas: OPD máxima de 6,81 mm, resolución axial como FWHM (10,05 µm) y piso de DC de 2 × FWHM con resta de fondo. Decidido por el usuario el 2026-11-27 | Las derivaciones se verificaron con señales sintéticas y con los datos reales (V1–V16). La verificación con un espejo a una OPD conocida queda como tema abierto |
+| Implementación (F1b, 2026-12-01): la resta de fondo se hace después del remuestreo, en k uniforme | El remuestreo lineal y la media por ventanas son lineales, así que `resample(x − B) = resample(x) − resample(B)` salvo el redondeo (las pruebas lo verifican). El fondo de referencia se remuestrea una vez al construir el `Processor`, y las líneas `uint16` se remuestrean sin convertirlas antes a float64 |
+| Implementación (F1b): el módulo se calcula sobre el resultado `complex64` y se escribe en float64; el *chirp* de salida no se aplica para el módulo, porque `\|post_m\| = 1`, y la escala `1/n_k` y el `1/L` de la FFT inversa van dentro del filtro precalculado | Ahorra tres pasadas sobre `(n_lines, L)` sin cambiar el contrato de `spectra` (float64). El error contra `ZoomFFT` medido es ≤ 7·10⁻⁷ del máximo de cada línea, dentro de 1·10⁻⁵ |
+| Implementación (F1b): la CZT transforma en lotes internos de ≤ 2²² elementos (32 MiB por búfer) con FFT de un hilo (`workers=1`) | El lote acota la memoria aunque `chunk_lines` sea grande o `length_opd` llegue a 32 768, y no cambia el resultado, porque cada línea se transforma sola. `workers=-1` no fue más rápido con 100 líneas en la portátil del benchmark |
+| Implementación (F1b): con `"frame_mean"`, la media de cada ventana ignora las líneas no finitas | Si no, una línea con `NaN` (E3) dejaría en `NaN` las 100 líneas de su ventana |
+| Implementación (F1b): `resample()` devuelve la señal con el fondo ya restado | Es la señal que entra a la transformada, que es lo útil para inspeccionar. Para ver las líneas sin fondo alcanza con un `Processor` con `background_mode = "none"` |
+| Implementación (F1b): `BackgroundReference.from_lines()` acepta `n_pixels` opcional, y las excepciones derivan además de `ValueError` | `from_lines()` no conoce el eje, así que E7 («la forma no termina en `n_pixels`») solo se puede verificar si quien captura lo pasa. `ValueError` sigue el criterio de `InvalidSettingsError` |
 
 ### Temas abiertos
 
@@ -605,7 +618,7 @@ sequenceDiagram
 - [ ] **Roll-off de sensibilidad.** Medir la amplitud de un espejo contra la OPD (de 0,1 a 6,8 mm) para conocer la OPD útil real. A3 solo cubre la parte de la interpolación; falta la resolución óptica del espectrómetro (0,04 nm/píxel según el manual).
 - [ ] **Interpolación cúbica.** Recupera 1,6 dB a 4 mm y 2,9 dB a 6,8 mm (V2), con el doble de costo de remuestreo. Decidir después de medir el roll-off.
 - [ ] **Verificación con un espejo a una OPD conocida.** Medir un espejo en la platina a varias OPD conocidas y comparar con `peak_opd_nm`, para confirmar A3–A5 con el equipo (H17 de [temas abiertos](temas_abiertos.md)). Antes de la primera medición publicable.
-- [ ] **Benchmark en la PC del laboratorio** (antes del entregable 1). Correr `bench_processing.py` con la CZT en `complex64`, informar a Visualización la tasa de refresco alcanzable y a Adquisición el `line_time` mínimo para procesar en línea (B2).
+- [ ] **Benchmark en la PC del laboratorio** (antes del entregable 1). Correr `bench_processing.py` con la CZT en `complex64` (en F1b, la portátil cumplió B1 en una corrida y no lo cumplió a batería con la CPU compartida; ver [A8](#a8-costo-y-presupuesto-de-rendimiento)), informar a Visualización la tasa de refresco alcanzable y a Adquisición el `line_time` mínimo para procesar en línea (B2).
 - [ ] **Fase compleja del pico** (entregable 3). La OPD por `argmax` resuelve micrómetros. Si se buscan vibraciones de nanómetros, la fase de `X` en el pico da sensibilidad sub-nm. Habría que agregar `peak_phase_rad` y fijar la referencia `k_min`.
 
 ## Diseño de Interfaces
@@ -624,7 +637,8 @@ Lo que reexporta `hfoct/processing/__init__.py`: `ProcessingConfig`, `SpectralAx
 | `spectra(lines: ArrayLike, *, chunk_lines: int = 1024) -> ndarray` | Cualquiera, nunca el GUI | `(..., n_pixels) → (..., length_opd)` en float64. Admite dimensiones iniciales arbitrarias (p. ej. `(n_freq, n_sweep, n_lines, n_px)`). Con `"frame_mean"`, las porciones se alinean a las ventanas de 100 líneas (A5) | E2 |
 | `peaks(spectra: ArrayLike) -> Peaks` | Cualquiera | `(..., length_opd) → Peaks` con la forma `(...)` | `ProcessingInputError` si `shape[-1] ≠ length_opd` |
 | `peaks_from_lines(lines: ArrayLike, *, chunk_lines: int = 1024) -> Peaks` | Cualquiera, nunca el GUI | Picos sin guardar la transformada: procesa por bloques de `chunk_lines` y conserva solo los picos. Con `"frame_mean"`, usa las mismas ventanas de 100 líneas que `spectra()` ([A5](#a5-rechazo-de-dc)), así que no necesita el eje `-2` completo. La memoria queda acotada aunque la toma sea larga | E2 |
-| `resample(lines: ArrayLike) -> ndarray` | Cualquiera | Señal en k uniforme `(..., n_k)`, para inspección | E2 |
+| `resample(lines: ArrayLike) -> ndarray` | Cualquiera | Señal que entra a la transformada: las líneas en k uniforme `(..., n_k)`, con el fondo de `background_mode` ya restado, para inspección | E2 |
+| `n_pixels`, `length_opd` *(nuevo)* | — | Atajos de solo lectura a `axis.n_pixels` y `resolved.length_opd` | — |
 
 Uso desde una notebook, con los metadatos que guarda Adquisición:
 
