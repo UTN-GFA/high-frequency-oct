@@ -542,6 +542,7 @@ Reglas de transición:
 | Panel con botón «Aplicar» | Editar `int` y `ltm` pasa por estados intermedios inválidos |
 | Conexión automática al arrancar solo con `--sim`; con el equipo real, nunca. Decidido por el usuario el 2026-11-27 | Conectar ocupa el equipo real. Con el simulador no hay nada que ocupar, y ahorra un paso en el desarrollo |
 | Verificar parámetros por consulta (`gain` sin argumento): **Pendiente** para el entregable 2 | El formato de la respuesta no está documentado |
+| `Frame`, `RawBlock` y `SpectrometerInfo` validan sus arreglos al crearse (forma; `uint16` y contiguo para las cuentas; `float64` para los tiempos) y lanzan `ValueError` o `TypeError` sin convertir. `Frame` agrega las propiedades `n_lines` y `n_pixels`. Implementado en F0 | Un arreglo mal formado falla donde se produce y no en Procesamiento. No se convierte para no copiar ni ocultar un error del driver |
 
 ### Temas abiertos
 
