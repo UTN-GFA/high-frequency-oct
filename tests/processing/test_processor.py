@@ -18,7 +18,7 @@ from hfoct.processing import (
     ProcessingInputError,
     Processor,
 )
-from hfoct.spectrometer import DEFAULT_SETTINGS
+from hfoct.spectrometer import DEFAULT_SETTINGS, SimulationModel
 from tests.processing.synthetic import interferogram, make_frame
 
 OTHER_SETTINGS = dataclasses.replace(DEFAULT_SETTINGS, gain=100)
@@ -106,6 +106,33 @@ def test_recovers_the_opd_on_the_real_axis(
     # (attenuated at high OPD by the linear interpolation, A3).
     assert peaks.amplitude[:3] == pytest.approx(150, rel=0.05)
     assert (peaks.amplitude > 150 * 10 ** (-5.5 / 20)).all()
+
+
+@pytest.mark.parametrize(
+    ("mode", "max_error_bins"),
+    [("none", 0.6), ("reference", 0.6), ("frame_mean", 0.7)],
+)
+def test_recovers_the_opd_of_the_simulator(
+    wavelength_nm: np.ndarray, mode: str, max_error_bins: float
+) -> None:
+    """Cross test with SimulationModel: the peak follows its true OPD.
+
+    The simulator has a Gaussian source on a pedestal, so the peak is wider
+    than with the flat spectra above; the error stays near half a bin.
+    """
+    model = SimulationModel()
+    times_s = 100.0 + np.arange(1000) * 3.7e-3  # 250–350 µm of OPD
+    lines = model.counts(times_s, rng=np.random.default_rng(3))
+    dark = SimulationModel(visibility=0.0, noise_counts=0.0).counts(times_s[:10])
+    background = BackgroundReference.from_lines(
+        dark, settings=DEFAULT_SETTINGS, camera_id="sim"
+    )
+    processor = Processor(
+        wavelength_nm, ProcessingConfig(background_mode=mode), background
+    )
+    peaks = processor.peaks_from_lines(lines)
+    error_bins = (peaks.opd_nm - model.opd_nm(times_s)) / processor.resolved.opd_step_nm
+    assert np.abs(error_bins).max() <= max_error_bins
 
 
 def test_recovers_the_opd_with_a_fine_step(

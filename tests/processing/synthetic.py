@@ -2,17 +2,22 @@
 
 import numpy as np
 
-from hfoct.spectrometer import DEFAULT_SETTINGS, Frame, SensorSettings
+from hfoct.spectrometer import (
+    DEFAULT_SETTINGS,
+    Frame,
+    SensorSettings,
+    load_calibration,
+)
 
 N_PIXELS = 2048
-# Current calibration of the Cobra SRC (src/WasatchAPI.py), increasing powers
-# of the pixel index: 794.22 to 877.97 nm.
-CALIBRATION_NM = (7.94223e2, 4.62979e-2, -2.60004e-6, -1.48385e-11)
+# Current calibration of the Cobra SRC, from the packaged JSON (the constants
+# of the previous code): 794.22 to 877.97 nm.
+CALIBRATION = load_calibration(n_pixels=N_PIXELS)
 
 
 def calibration_wavelength_nm(n_pixels: int = N_PIXELS) -> np.ndarray:
     """Wavelength of each pixel with the current calibration."""
-    return np.polynomial.polynomial.polyval(np.arange(n_pixels), CALIBRATION_NM)
+    return CALIBRATION.wavelength_nm(n_pixels)
 
 
 def source_envelope(k_pixel: np.ndarray) -> np.ndarray:
