@@ -581,12 +581,12 @@ class LiveViewSession(QObject):
     def _on_capture_finished(self, reference: BackgroundReference) -> None:
         if self._capture is None:
             return
-        self._set_capture(None)
         processing = self._processing
         try:
             processing.set_background(reference)
         except ProcessingInputError as error:
             logger.exception("No se pudo usar el fondo capturado")
+            self._set_capture(None)
             self._report(f"No se pudo usar el fondo capturado: {error}")
             return
         if self._capture_activate and processing.config.background_mode != "reference":
@@ -597,6 +597,7 @@ class LiveViewSession(QObject):
             except ProcessingConfigError as error:
                 logger.exception("No se pudo activar la resta del fondo")
                 self._report(f"No se pudo activar la resta del fondo: {error}")
+        self._set_capture(None)
 
     @Slot(str)
     def _on_capture_failed(self, message: str) -> None:
