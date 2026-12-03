@@ -171,6 +171,18 @@ def load_processing(path: Path | None) -> ProcessingConfig:
     return ProcessingConfig.from_dict(json.loads(path.read_text(encoding="utf-8")))
 
 
+def tolerate_console_encoding() -> None:
+    """Replace the characters the console cannot encode instead of failing.
+
+    A Windows console or a redirected output may use a legacy code page
+    (cp1252) that cannot encode symbols such as "→". Without this, printing
+    the plan aborts the measurement with ``UnicodeEncodeError``.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+
+
 def main(argv: list[str] | None = None) -> int:  # noqa: PLR0911
     """Run the script.
 
@@ -179,6 +191,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0911
 
     """
     args = parse_args(argv)
+    tolerate_console_encoding()
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)-7s %(message)s"
     )
