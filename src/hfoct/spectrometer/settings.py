@@ -10,6 +10,10 @@ from hfoct.spectrometer.errors import InvalidSettingsError
 
 US_PER_S = 1_000_000
 
+# Spectral pixels of the internal line scan array: Manual Cobra §1.1 and
+# Table 1 ("Cobra 2048").
+N_PIXELS = 2048
+
 # Inclusive (min, max) ranges, all in integer register units.
 # Manual Cobra §2.3, p. 8: "Range is 0 to 255".
 GAIN_RANGE: tuple[int, int] = (0, 255)
