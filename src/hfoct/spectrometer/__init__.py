@@ -1,11 +1,14 @@
 """Spectrometer: connect the Cobra 2048, apply settings, read frames, arbitrate.
 
-Other modules import only what is re-exported here. ``SpectrometerSession``
-and ``SpectrometerPanel`` arrive in F3a.
+Other modules import only what is re-exported here.
 
-Importing this package never imports pylablib: ``CobraDriver`` loads it when
-it is first used.
+Importing this package never imports pylablib, because ``CobraDriver`` loads
+it when it is first used, nor Qt: ``SpectrometerSession`` and
+``SpectrometerPanel`` are imported on first access (PEP 562), so the Model and
+the notebooks stay free of PySide6.
 """
+
+from typing import TYPE_CHECKING, Any
 
 from hfoct.spectrometer.calibration import Calibration, load_calibration
 from hfoct.spectrometer.cobra import CobraDriver
@@ -45,6 +48,35 @@ from hfoct.spectrometer.simulation import (
 )
 from hfoct.spectrometer.types import Frame, SpectrometerInfo, StreamStatus
 
+if TYPE_CHECKING:
+    from hfoct.spectrometer.panel import SpectrometerPanel
+    from hfoct.spectrometer.session import SpectrometerSession
+
+# Qt classes, imported on first access: name -> module.
+_LAZY = {
+    "SpectrometerPanel": "hfoct.spectrometer.panel",
+    "SpectrometerSession": "hfoct.spectrometer.session",
+}
+
+
+def __getattr__(name: str) -> Any:  # noqa: ANN401
+    """Import the Qt classes on first access.
+
+    Raises:
+        AttributeError: If ``name`` is not part of the package.
+
+    """
+    module = _LAZY.get(name)
+    if module is None:
+        msg = f"module {__name__!r} has no attribute {name!r}"
+        raise AttributeError(msg)
+    import importlib  # noqa: PLC0415
+
+    value = getattr(importlib.import_module(module), name)
+    globals()[name] = value
+    return value
+
+
 __all__ = [
     "DEFAULT_SETTINGS",
     "CalibrationError",
@@ -76,8 +108,10 @@ __all__ = [
     "SpectrometerError",
     "SpectrometerInfo",
     "SpectrometerListener",
+    "SpectrometerPanel",
     "SpectrometerPreferences",
     "SpectrometerReservation",
+    "SpectrometerSession",
     "StreamProfile",
     "StreamStatus",
     "VirtualClock",
