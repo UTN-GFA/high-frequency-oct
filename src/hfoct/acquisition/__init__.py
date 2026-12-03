@@ -1,8 +1,13 @@
 """Acquisition: configure, validate, run and save measurements, and load them.
 
 Other modules, scripts and notebooks import only what is re-exported here.
-``AcquisitionSession`` and ``MeasurementView`` arrive in F3c.
+
+Importing this package does not import Qt: ``AcquisitionSession`` and
+``MeasurementView`` are imported on first access (PEP 562), so the scripts and
+the notebooks stay free of PySide6.
 """
+
+from typing import TYPE_CHECKING, Any
 
 from hfoct.acquisition.config import (
     BackgroundOptions,
@@ -56,8 +61,39 @@ from hfoct.acquisition.runner import (
 )
 from hfoct.acquisition.store import Hdf5Store, MeasurementStore
 
+if TYPE_CHECKING:
+    from hfoct.acquisition.views import MeasurementView
+
+    from hfoct.acquisition.session import AcquisitionSession
+
+# Qt classes, imported on first access: name -> module.
+_LAZY = {
+    "AcquisitionSession": "hfoct.acquisition.session",
+    "MeasurementView": "hfoct.acquisition.views",
+}
+
+
+def __getattr__(name: str) -> Any:  # noqa: ANN401
+    """Import the Qt classes on first access.
+
+    Raises:
+        AttributeError: If ``name`` is not part of the package.
+
+    """
+    module = _LAZY.get(name)
+    if module is None:
+        msg = f"module {__name__!r} has no attribute {name!r}"
+        raise AttributeError(msg)
+    import importlib  # noqa: PLC0415
+
+    value = getattr(importlib.import_module(module), name)
+    globals()[name] = value
+    return value
+
+
 __all__ = [
     "AcquisitionPreferences",
+    "AcquisitionSession",
     "AutoConfirmListener",
     "BackgroundOptions",
     "ConsoleListener",
@@ -86,6 +122,7 @@ __all__ = [
     "MeasurementSetupError",
     "MeasurementStore",
     "MeasurementSummary",
+    "MeasurementView",
     "PlanContext",
     "PlanIssue",
     "PresetError",
