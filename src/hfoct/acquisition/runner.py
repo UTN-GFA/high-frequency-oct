@@ -354,14 +354,7 @@ class ConsoleListener:
             f": {result.error}" if result.error else "",
         )
 
-    def on_warning(self, message: str) -> None:
-        """Log a warning.
-
-        Args:
-            message: Warning in Spanish.
-
-        """
-        self._log.warning("%s", message)
+    # No on_warning: the runner already logs every warning.
 
     def ask(self, message: str) -> bool:
         """Ask on the console; an answer of ``n`` cancels.
