@@ -1,9 +1,9 @@
 ---
 title: Adquisición
 status: Revisado
-date: 2026-11-27
+date: 2026-12-03
 author: Claude (agente de diseño)
-version: 0.2
+version: 0.3
 ---
 
 # Especificación de Diseño de Software: Adquisición
@@ -193,17 +193,21 @@ src/hfoct/acquisition/
 ├── loading.py           load_measurement, Measurement, TakeData                (Model)
 ├── store.py             MeasurementStore, Hdf5Store, confirmación atómica      (Infraestructura)
 ├── presets.py           Lectura y escritura de presets JSON                    (Infraestructura)
+├── preferences.py       AcquisitionPreferences (agregado en F2)                (Model)
 ├── provenance.py        Versiones, commit de git, equipo                       (Infraestructura)
 ├── session.py           AcquisitionSession, _MeasurementWorker                 (ViewModel)
 └── views.py             MeasurementView y sus pantallas                         (View)
 tests/acquisition/
 ├── test_config.py       Expansión, redondeo, reglas, to_dict/from_dict
-├── test_plan.py         Códigos V1–V20 y estimaciones contra cálculos a mano
+├── conftest.py          Simulador con VirtualClock y listener que «tapa el brazo» apagando las franjas
+├── test_plan.py         Códigos V1–V19 y estimaciones contra cálculos a mano
 ├── test_runner.py       SimulatedDriver + VirtualClock: reintentos, pérdidas (OVERWRITE), STALL, COMMAND_ERR, cancelación, fondo por parámetros, restauración
-├── test_store.py        .partial, manifiesto, reconstrucción del índice, PermissionError simulado
-├── test_loading.py      Ida y vuelta: medición simulada → load_measurement → mismos picos que en la medición
-└── test_session.py      pytest-qt: estados, aviso de fondo, señales
+├── test_store.py        .partial, manifiesto atómico, nombres de carpeta, PermissionError simulado
+├── test_loading.py      Ida y vuelta: medición simulada → load_measurement → mismos picos; xarray; medición cortada
+└── test_session.py      pytest-qt: estados, aviso de fondo, señales (F3c)
 scripts/measure.py       Medición sin interfaz desde un preset
+scripts/presets/         Presets de ejemplo (barrido-espejo, barrido-rapido)
+notebooks/ejemplo_load_measurement.py   Mide con el simulador y lee con load_measurement()
 ```
 
 #### Pautas de implementación
@@ -259,16 +263,17 @@ Todos son `dataclass(frozen=True)` con `to_dict()` y `from_dict()`. Las uniones 
 
 | Tipo | Campos principales |
 |------|--------------------|
-| `PlanContext` | `info: SpectrometerInfo \| None` (sin equipo se supone `L` = 100 y `P` = 2048, y el plan queda `provisional`), `current_settings`, `max_read_lines`, `processor`, `background`, `free_disk_bytes`, `cost: CostModel` |
-| `SweepPoint` | `index`, `frequency_hz` y `lines_per_period_requested` (`None` en una lista), `line_time_us_requested: float`, `settings: SensorSettings` (aplicado), `lines_per_period` efectivo = `1e6 / (f · ltm)`, `n_lines_requested`, `n_lines`, `background_key: int \| None` |
+| `PlanContext` | `info: SpectrometerInfo \| None` (sin equipo se supone `L` = 100 y `P` = 2048, y el plan queda `provisional`), `current_settings`, `max_read_lines`, `processor`, `background`, `free_disk_bytes`, `cost: CostModel`, `data_root` (para V16) |
+| `SweepPoint` | `index`, `frequency_hz` y `lines_per_period_requested` (`None` en una lista), `line_time_us_requested: float`, `line_time_us` e `integration_time_us` (redondeado y dado por la regla, aun fuera de rango), `settings: SensorSettings \| None` (aplicado; `None` si el punto es inválido, V1 o V4), `lines_per_period` efectivo = `1e6 / (f · ltm)`, `n_lines_requested`, `n_lines`, `background_key: int \| None` |
 | `Take` | `index` (orden de ejecución), `point: SweepPoint`, `repetition` |
-| `PlanIssue` | `code` (V1…V20), `severity` (`"error"` o `"warning"`), `message` en español, `takes: tuple[int, ...]` |
-| `Estimate` | `duration_s` y su desglose (`read_s`, `background_s`, `overhead_s`, `processing_s`, `write_s`), `bytes_total` y `bytes_by_kind` (`raw`, `spectra`, `peaks`, `times`, `background`, `overhead`) |
-| `MeasurementPlan` | `config`, `points`, `takes`, `distinct_settings`, `resolved` (`ResolvedConfig \| None`), `effective_background_mode`, `issues`, `estimate`, `provisional`; `ok` = sin errores |
+| `PlanIssue` | `code` (V1…V20, o `"CFG"` para un campo de la configuración fuera de rango), `severity` (`"error"` o `"warning"`), `message` en español, `takes: tuple[int, ...]`, `field: str \| None` (campo de la configuración, para marcar su control). Vive en `errors.py` |
+| `Estimate` | `duration_s` y su desglose (`read_s`, `background_s`, `overhead_s`, `processing_s`, `write_s`), `bytes_total`, `bytes_by_kind` (`raw`, `spectra`, `peaks`, `times`, `background`, `overhead`) y `take_duration_s` (por toma, para el tiempo restante) |
+| `MeasurementPlan` | `config`, `points`, `takes`, `distinct_settings`, `background_origins` (`"captured"` o `"session"` por clave), `background_lines` (`n_ref` por clave), `resolved` (`ResolvedConfig \| None`), `effective_background_mode`, `issues`, `estimate`, `provisional`, `lines_per_frame`, `n_pixels`, `max_read_lines`; `ok` = sin errores, `errors`, `warnings`, `issue(code)` y `to_dict()` (lo que va al manifiesto) |
 | `CostModel` | `apply_s = 0.1`, `stream_start_s = 0.015`, `proc_ms_per_100 = (23.9, 0.00834)` y `proc_p95_ms_per_100 = (42.1, 0.00972)` como `a + b·length_opd`, `write_mb_s = 200`, `gzip_mb_s = 175` y `gzip_ratio_raw = 0.53` ([A3](#a3-estimación-de-duración-y-tamaño)). Los coeficientes de procesamiento se midieron con `ZoomFFT` en float64: sobrestiman el costo con la CZT hasta ajustarlos con el benchmark del laboratorio |
 | `MeasurementProgress` | `phase` (`RESERVING`, `BACKGROUND`, `RUNNING`, `FINALIZING`), `take_index`, `n_takes`, `settings`, `lines_read`, `n_lines`, `attempt`, `elapsed_s`, `remaining_s`, `bytes_written`, `folder` |
-| `TakeResult` | `index`, `status` (`OK`, `OK_WITH_LOSS`, `PROCESSING_FAILED`, `SKIPPED`), `attempts`, `error`, `file`, `lost_lines`, `observed_line_time_us`, `rate_ok`, `edge_peak_fraction`, `background_stale`, `duration_s` |
-| `MeasurementSummary` | `folder`, `status` (`RunStatus`: `COMPLETED`, `STOPPED`, `CANCELLED`, `ABORTED`, `FAILED`), `takes: tuple[TakeResult, ...]`, `started_at`, `finished_at`, `duration_s`, `bytes_written`, `estimate`, `warnings` |
+| `TakeResult` | `index`, `status` (`TakeStatus`: `OK`, `OK_WITH_LOSS`, `PROCESSING_FAILED`, `SKIPPED` y `FAILED`, la toma no guardada por el error que terminó la medición), `attempts`, `error`, `file`, `lost_lines`, `observed_line_time_us`, `rate_ok`, `edge_peak_fraction`, `background_stale`, `duration_s`; `saved` |
+| `MeasurementSummary` | `folder` (`None` si se canceló antes de crearla), `status` (`RunStatus`: `COMPLETED`, `STOPPED`, `CANCELLED`, `ABORTED`, `FAILED`; los valores son los `status` del manifiesto), `takes: tuple[TakeResult, ...]`, `started_at`, `finished_at`, `duration_s`, `bytes_written`, `estimate`, `warnings`, `error`, `backgrounds` y `session_background` (el fondo capturado que coincide con los parámetros restaurados, para `set_background()`); `n_ok`, `n_skipped`, `lost_lines_total`, `rate_warnings` |
+| `RateCheck` | `observed_line_time_us`, `rate_ok`, `deviation_s`: resultado de `check_rate()` ([A7](#a7-tiempos-y-verificación-de-ritmo)) |
 
 #### Carpeta de medición
 
@@ -302,6 +307,7 @@ Vive en `data_root` (preferencia, por defecto `~/hfoct-datos`, fuera del reposit
 | `config` | `MeasurementConfig.to_dict()`: sirve como preset |
 | `plan` | `issues`, `estimate`, `n_takes` |
 | `takes` | Por toma: `index`, `point`, `repetition`, `file`, `status`, `line_time_us`, `integration_time_us`, `n_lines`, `lost_lines`, `rate_ok`, `error` |
+| `warnings`, `error` | Avisos de la ejecución y error que terminó la medición (`null` si no hubo). Agregados en F2 |
 | `summary` | `n_ok`, `n_skipped`, `lost_lines_total`, `rate_warnings`, `bytes_written`, `duration_s` |
 
 #### Archivo de toma (`takes/tNNNNN.h5`)
@@ -403,6 +409,7 @@ fondo   = Σ (8·P + [save_lines] 2·P·n_ref)
 otros   = 16 kB por archivo (supuesto, a verificar con h5py) + 50 kB + 0,6 kB por toma de manifiesto
 ```
 
+- **Implementación (F2).** `settle_s` se suma solo cuando cambian los parámetros, como lo espera el runner. `background_s` incluye el `apply_s` y el `stream_start_s` de cada fondo capturado: el ejemplo de abajo los cuenta en «cambios de parámetros», y el total no cambia. `background.h5` suma 16 kB de archivo. En el manifiesto, NaN se guarda como `null`.
 - `read_duration_s` es el de `SensorSettings` ([espectrometro.md](espectrometro.md#tipos-en-memoria)). `stream_start_s` = 15 ms sale del retardo constante de 13,4–14,8 ms que se ajustó a `measured_time_ms.npy` ([A10](#a10-verificación-del-código-actual)). `apply_s` = 0,1 s es un supuesto («decenas de ms» según Espectrómetro). `write_mb_s` = 200 MB/s también es un supuesto. Todos son preferencias ajustables.
 - `c` = 0,53 y 175 MB/s salen de comprimir con zlib nivel 1, con los bytes reordenados como el filtro *shuffle* de HDF5, las 800 líneas de `acq_2000hz_25us.npz`.
 - Si el espacio libre es menor que `1,1 × bytes_total`, error V15.
@@ -527,14 +534,14 @@ Códigos del plan (`PlanIssue.code`). Los errores impiden `start()`; los avisos 
 | V1 | `ltm` aplicado fuera de 25–65 535 µs (por ejemplo, 22 µs, o 1 Hz × 4 = 250 000 µs) | Error, con las tomas y el rango posible de `f · lpp` |
 | V2 | Redondeo de `ltm` a µs enteros | Aviso, con el máximo error relativo |
 | V3 | Sin uso desde el 2026-11-27: un `ltm` menor que 25 µs es error V1 | — |
-| V4 | `int` de la regla inválido para algún punto (`InvalidSettingsError.violations`), o mayor que 32 767 sin `cap_us` | Error |
+| V4 | `int` de la regla inválido para algún punto (`InvalidSettingsError.violations`), o mayor que 32 767 sin `cap_us`. Si `cap_us` limita el `int`, el mismo código con severidad de aviso | Error (aviso con `cap_us`) |
 | V5 | `n_lines` redondeado a múltiplo de `L` | Aviso |
 | V6 | `n_lines > max_read_lines` | Error en el entregable 1 («requiere lectura por stream»). En el 2, pasa a stream |
-| V7 | `FixedPeriods` con una lista explícita; listas vacías o valores no finitos o ≤ 0 | Error |
+| V7 | `FixedPeriods` con una lista explícita (en el plan); listas vacías o valores no finitos o ≤ 0 (los rechaza el constructor del barrido con `MeasurementConfigError`, cuyo `PlanIssue` tiene el código V7) | Error |
 | V8 | Menos de 2 líneas por período efectivas (submuestreo), o puntos duplicados tras redondear | Aviso |
 | V9 | Picos pedidos con modo efectivo `"none"`: los picos pueden ser el faldón de DC | Aviso |
 | V10 | Fondo de la sesión que no coincide con los parámetros de algunas tomas (`background_stale`) | Aviso, con las tomas |
-| V11 | Sin señal cruda | Requiere confirmación. Sin cruda, ni picos ni transformada: error («no se guardaría ninguna señal») |
+| V11 | Sin señal cruda | Aviso en el plan; `run(confirm_no_raw=True)` (o `start()`) exige la confirmación. Sin cruda, ni picos ni transformada: error («no se guardaría ninguna señal») |
 | V12 | Transformada mayor que 4 veces la cruda | Aviso, con el factor |
 | V13 | `after_measurement` sin cruda, o un `processing_timing` del entregable 2 en el 1 | Error |
 | V14 | La profundidad de bit cambia entre tomas (12, 11 y 10 bit) | Aviso: las amplitudes no son directamente comparables |
@@ -543,7 +550,8 @@ Códigos del plan (`PlanIssue.code`). Los errores impiden `start()`; los avisos 
 | V17 | `ResolvedConfig.warnings` (W1, W2), `ProcessingConfigError` al resolver, o picos o transformada pedidos sin `Processor` | Aviso o error, con el texto de Procesamiento |
 | V18 | Duración estimada mayor que 1 h | Aviso |
 | V19 | Plan provisional, sin equipo conectado | Aviso: se revalida al iniciar |
-| V20 | `processing_timing = "inline"` con tomas que no cumplen B2 | Aviso; esas tomas usan `after_take` (entregable 2) |
+| V20 | `processing_timing = "inline"` con tomas que no cumplen B2 | Aviso; esas tomas usan `after_take` (entregable 2). No aparece en el entregable 1, donde `"inline"` es error V13 |
+| CFG | Un campo de la configuración fuera de su tipo o rango (por ejemplo, `repetitions = 0`), detectado en el constructor. Agregado en F2 | Error (`MeasurementConfigError`) |
 
 | Situación en la ejecución | Comportamiento |
 |---------------------------|----------------|
@@ -559,7 +567,14 @@ Códigos del plan (`PlanIssue.code`). Los errores impiden `start()`; los avisos 
 | Salto del reloj del sistema (`clock_offset_change_s` > 1 s) | Aviso en el resumen. Los instantes relativos no cambian, porque usan `perf_counter` |
 | Preset inválido o de otra versión | `PresetError` con el motivo; no se carga nada |
 
-Excepciones: `MeasurementError(HfoctError)`, con `MeasurementConfigError(MeasurementError, ValueError)` (que tiene `issues`), `MeasurementSetupError`, `StorageError`, `PresetError` y `MeasurementFormatError` (al cargar: versión desconocida o archivos faltantes). Al envolver se usa `from`.
+Excepciones: `MeasurementError(HfoctError)`, con `MeasurementConfigError(MeasurementError, ValueError)` (que tiene `issues`), `MeasurementSetupError` (también con `issues`, los errores del plan), `StorageError` (además `OSError`), `PresetError` (además `ValueError`) y `MeasurementFormatError` (al cargar: versión desconocida o archivos faltantes). Al envolver se usa `from`.
+
+Comportamientos fijados en F2:
+
+- Si `cancel` ya está activo cuando vuelve `reserve()`, `run()` libera y devuelve un resumen `CANCELLED` con `folder=None`, en lugar de lanzar.
+- Si la captura de un fondo agota sus reintentos, la medición termina `ABORTED`: `after_retries = "skip"` no aplica, porque las tomas de esa combinación quedarían sin fondo.
+- Si `ask()` del listener lanza, la medición termina `FAILED` con el error. Los demás métodos del listener que lanzan solo se registran.
+- El aviso de salto de reloj se da solo con el reloj del sistema; con el `VirtualClock` de las pruebas, el par de relojes se guarda igual, pero no se compara.
 
 ### Gestión de Estado
 
@@ -616,9 +631,13 @@ Reglas de transición:
 | Presets sin `ProcessingConfig` | Una sola fuente de la configuración de procesamiento (la de la vista en vivo), que queda en cada manifiesto |
 | Restaurar los parámetros previos al terminar | La vista en vivo se retoma como estaba |
 | Registro propio por medición (`measurement.log`) | Lo deja a criterio de esta SDS la [arquitectura](arquitectura.md#errores-y-registro). Explica después los avisos y reintentos |
+| Implementación de F2, con los desvíos detallados en cada sección: `PlanIssue` con `field` y el código `CFG`; V4 como aviso con `cap_us`; V11 como aviso con la confirmación en `run()`; tipos del plan y del resumen ampliados (`TakeStatus.FAILED`, `session_background`, `error`); cancelación previa a la carpeta como resumen con `folder=None`; `clock` en `MeasurementRunner`; posiciones de tomas guardadas en `Measurement`; grilla de `to_xarray()` con el `lpp` pedido; `preferences.py`; sin `MemoryStore`. Decidido en F2 | Lo que la SDS dejaba abierto o no se podía implementar tal cual: el reloj virtual de las pruebas no es `perf_counter`; la vista necesita saber qué campo marcar; con el `lpp` efectivo la grilla sería diagonal; la sesión necesita el fondo que va a `set_background()`; y una toma salteada deja huecos en los índices. Las pruebas usan `Hdf5Store` en una carpeta temporal porque es rápido y prueba el formato real |
+| Durante la medición, el logger `hfoct` baja a `INFO` si estaba más alto, y vuelve a su nivel al terminar. Decidido en F2 | Sin eso, `measurement.log` quedaría vacío en un script que no configuró el registro |
+| La transformada se procesa en porciones de 1000 líneas, y una cola menor que 100 líneas se suma a la porción anterior. Decidido en F2 | Así `"frame_mean"` ve las mismas ventanas que sobre la toma entera, y la transformada guardada coincide con la que se recalcula en una notebook |
 
 ### Temas abiertos
 
+- [ ] **Verificación de ritmo con pocas observaciones.** Visto en F2: con el simulador sobre el reloj del host, `measure.py --sim` marca `rate_ok = False` en tomas de 400 líneas, a 31 y 63 µs (y a veces a 625 µs). El simulador genera cada bloque al leerlo (≈ 4 ms, contra un período de bloque de 3,1 ms), así que las observaciones se atrasan. Además, con 4 observaciones por toma cada cuarto tiene una sola, y una primera observación tardía basta para salir de tolerancia. Con `VirtualClock` el período observado coincide exactamente con el nominal. Revisar en la visita 1 con el equipo real la latencia de 5 ms y la cantidad mínima de observaciones, antes de confiar en el aviso.
 - [ ] **Período real de línea.** `measured_time_ms.npy` sugiere 0,27 ms de exceso por bloque (≈ 2,7 µs por línea); los `.npz` no, salvo las tomas pedidas a 22 µs, que probablemente se aplicaron a 25 µs y dan 31,1 µs por línea. Medir con las observaciones de A7 en el equipo real, con `ltm` de 25, 100 y 1000 µs, y llevar el resultado al tema «Período real de línea y deriva» de Espectrómetro. Antes de la primera medición publicable.
 - [x] **`ltm` = 22 µs.** Resuelto el 2026-11-27: el mínimo real del equipo es 25 µs, y un valor menor es error V1. El exceso de 31,1 µs por línea contra 25 µs aplicados sigue en «Período real de línea».
 - [ ] **h5py en la PC del laboratorio**: instalarlo, confirmar que escribe al menos 200 MB/s en el disco de datos y medir el tamaño real de un archivo de toma (los 16 kB de A3 son un supuesto). Antes del entregable 1.
@@ -633,7 +652,9 @@ Reglas de transición:
 
 ### Interfaces Internas
 
-Reexportado en `hfoct/acquisition/__init__.py`: `AcquisitionSession`, `MeasurementView`, `MeasurementConfig`, `ExplicitLineTimes`, `FrequencyGrid`, `FixedIntegration`, `LineTimeMinus`, `FractionOfLineTime`, `FixedLines`, `FixedDuration`, `FixedPeriods`, `SaveOptions`, `BackgroundOptions`, `ErrorPolicy`, `plan_measurement`, `PlanContext`, `MeasurementPlan`, `SweepPoint`, `Take`, `PlanIssue`, `Estimate`, `CostModel`, `MeasurementRunner`, `MeasurementListener`, `ReservationProvider`, `MeasurementProgress`, `TakeResult`, `MeasurementSummary`, `RunStatus`, `load_measurement`, `Measurement`, `TakeData`, `ConsoleListener`, `AutoConfirmListener`, `MeasurementStore`, `load_preset`, `save_preset`, `list_presets`, `AcquisitionPreferences` y las excepciones.
+Reexportado en `hfoct/acquisition/__init__.py`: `AcquisitionSession`, `MeasurementView`, `MeasurementConfig`, `ExplicitLineTimes`, `FrequencyGrid`, `FixedIntegration`, `LineTimeMinus`, `FractionOfLineTime`, `FixedLines`, `FixedDuration`, `FixedPeriods`, `SaveOptions`, `BackgroundOptions`, `ErrorPolicy`, `plan_measurement`, `PlanContext`, `MeasurementPlan`, `SweepPoint`, `Take`, `PlanIssue`, `Estimate`, `CostModel`, `MeasurementRunner`, `MeasurementListener`, `ReservationProvider`, `MeasurementProgress`, `TakeResult`, `MeasurementSummary`, `RunStatus`, `load_measurement`, `Measurement`, `TakeData`, `ConsoleListener`, `AutoConfirmListener`, `MeasurementStore`, `load_preset`, `save_preset`, `list_presets`, `AcquisitionPreferences` y las excepciones. F2 suma `Hdf5Store`, `MeasurementPhase`, `TakeStatus`, `RateCheck` y `check_rate`; `AcquisitionSession` y `MeasurementView` llegan en F3c.
+
+Presets (F2): `load_preset(name_or_path, *, directory=None)`, `save_preset(config, name_or_path, *, directory=None) -> Path` (atómico) y `list_presets(directory) -> list[str]`. Un nombre suelto se resuelve en `directory` y se le agrega `.json`.
 
 #### Propiedades de `AcquisitionSession`
 
@@ -683,10 +704,14 @@ Reexportado en `hfoct/acquisition/__init__.py`: `AcquisitionSession`, `Measureme
 
 | Miembro | Bloquea | Propósito |
 |---------|---------|-----------|
-| `MeasurementRunner(spectrometer: ReservationProvider, data_root, *, listener: MeasurementListener \| None = None, cost: CostModel = CostModel(), store: MeasurementStore \| None = None)` | No | `store` es `Hdf5Store` por defecto |
+| `MeasurementRunner(spectrometer: ReservationProvider, data_root, *, listener: MeasurementListener \| None = None, cost: CostModel \| None = None, store: MeasurementStore \| None = None, clock: Clock \| None = None, reserve_timeout_s: float = 5.0)` | No | `store` es `Hdf5Store` por defecto. `clock` es el reloj de `Frame.line_times_s` (agregado en F2): por defecto, el de `spectrometer.driver` si existe (el `VirtualClock` de las pruebas) o `time.perf_counter`. `SpectrometerSession` debería pasarlo o exponer `driver` |
 | `run(config, *, processor: Processor \| None = None, background: BackgroundReference \| None = None, cancel: threading.Event \| None = None, stop: threading.Event \| None = None, confirm_no_raw: bool = False) -> MeasurementSummary` | Toda la medición | [Flujo normal](#flujo-normal). Sin `processor`, no se pueden pedir picos ni transformada (V17). Lanza `MeasurementSetupError` antes de crear la carpeta; después, nunca |
 
-`MeasurementListener` (`Protocol`; todos sus métodos son opcionales y corren en el hilo del runner): `on_phase(phase)`, `on_plan(plan)`, `on_progress(progress)`, `on_take(result)`, `on_warning(message)` y `ask(message) -> bool`, que bloquea hasta la respuesta. En `AcquisitionSession`, `ask()` espera un `threading.Event` que activan `answer_prompt()` y `cancel()`; nunca usa una conexión bloqueante hacia la interfaz. Para scripts hay `ConsoleListener` (registra el avance y pregunta con `input()`) y `AutoConfirmListener` (responde que sí).
+`MeasurementListener` (`Protocol`; todos sus métodos son opcionales y corren en el hilo del runner): `on_phase(phase)`, `on_plan(plan)`, `on_progress(progress)`, `on_take(result)`, `on_warning(message)` y `ask(message) -> bool`, que bloquea hasta la respuesta. En `AcquisitionSession`, `ask()` espera un `threading.Event` que activan `answer_prompt()` y `cancel()`; nunca usa una conexión bloqueante hacia la interfaz. Para scripts hay `ConsoleListener(auto_confirm=False, input_fn=input)` (registra el avance y pregunta con `input()`) y `AutoConfirmListener` (responde que sí). Sin listener, o sin `ask`, el runner continúa. `on_phase` recibe un `MeasurementPhase`.
+
+`MeasurementStore` (`Protocol`): `folder`, `bytes_written`, `create(name, started_at) -> Path`, `log_handler()`, `write_manifest(manifest)`, `write_backgrounds(entries, attrs)` y `open_take(index, *, chunk_lines, compression, gzip_level) -> TakeWriter`, con `write`, `create`, `write_rows`, `set_attrs`, `delete`, `commit` y `discard`. Las pruebas usan `Hdf5Store` en una carpeta temporal en lugar de un `MemoryStore`; `Hdf5Store(data_root, rename_retries=5, rename_delay_s=0.2)`.
+
+`check_rate(times_s, lines, line_time_us, tolerance) -> RateCheck` es la verificación de A7, pública para las notebooks.
 
 ```python
 from hfoct.spectrometer import SpectrometerController, CobraDriver, DEFAULT_SETTINGS, load_calibration
@@ -706,12 +731,13 @@ summary = MeasurementRunner(controller, r"D:\hfoct-datos", listener=ConsoleListe
 |---------|-------------|
 | `load_measurement(path) -> Measurement` | Lee el manifiesto (o reconstruye el índice, A8). Los arreglos se leen al pedirlos |
 | `meta: dict`, `status: str`, `wavelength_nm: ndarray`, `n_takes: int` | Manifiesto, estado (incluido `interrupted`) y eje λ |
-| `takes: tuple[TakeData, ...]`, `take(i) -> TakeData` | `TakeData` tiene `attrs`, `settings` (`SensorSettings`), y `raw`, `line_times_s`, `spectra`, `peak_opd_nm`, `peak_amplitude`, `peak_index`, `rate_obs_t_s` y `rate_obs_lines` como propiedades de solo lectura (`None` si no se guardaron) |
+| `takes: tuple[TakeData, ...]`, `take(i) -> TakeData` | Las tomas **guardadas**; `i` es la posición en `takes` (igual al índice de toma si no se salteó ninguna), y `TakeData.index` es el índice de toma. `TakeData` tiene `path`, `attrs`, `settings` (`SensorSettings`), `n_lines`, y `raw`, `line_times_s`, `spectra`, `peak_opd_nm`, `peak_amplitude`, `peak_index`, `rate_obs_t_s` y `rate_obs_lines` como propiedades de solo lectura (`None` si no se guardaron). `read(name, rows=None)` lee un dataset o algunas de sus filas, y `datasets()` los lista |
+| `perf_counter_at_start_s: float` | Para pasar `line_times_s` al reloj del equipo |
 | `opd_nm: ndarray \| None` | Reconstruido de `resolved` |
 | `background(take: int) -> BackgroundReference \| None` | Fondo de la toma, construido con sus atributos y `counts` |
 | `processor(take: int \| None = None) -> Processor` | `Processor(wavelength_nm, ProcessingConfig.from_dict(meta["processing"]["config"]), background(take))`. Sin `take`, sirve si hay un solo fondo o ninguno; si no, `ValueError` |
-| `select(**coords) -> list[int]` | Índices de las tomas, por ejemplo `select(frequency_hz=1000)` |
-| `to_xarray(variables=("raw", "line_times_s", "peak_opd_nm"), *, takes=None, grid=False) -> xarray.Dataset` | Dimensiones `take`, `line`, `pixel` y `opd`. Coordenadas `wavelength_nm`, `opd_nm`, y por toma `line_time_us`, `integration_time_us`, `frequency_hz`, `lines_per_period`, `repetition` y `point_index`. Con `grid=True` reorganiza en `(frequency_hz, lines_per_period, repetition, line, …)` con `set_index(...).unstack()`. Si las tomas tienen distinta cantidad de líneas, `ValueError`: usar `take(i)` |
+| `select(**coords) -> list[int]` | Posiciones de las tomas cuyos atributos coinciden, por ejemplo `select(frequency_hz=1000)`. Los `float` se comparan con tolerancia relativa de 1·10⁻⁹, y `NaN` coincide con `NaN` |
+| `to_xarray(variables=("raw", "line_times_s", "peak_opd_nm"), *, takes=None, grid=False) -> xarray.Dataset` | Dimensiones `take`, `line`, `pixel` y `opd`. Coordenadas `wavelength_nm`, `opd_nm`, y por toma `take_index`, `point_index`, `repetition`, `line_time_us`, `line_time_us_requested`, `integration_time_us`, `frequency_hz`, `lines_per_period`, `lines_per_period_requested` y `bit_depth`. Variables: `raw`, `line_times_s`, `spectra` y los picos (las observaciones de ritmo tienen otro largo y se leen con `take(i)`). Con `grid=True` reorganiza en `(frequency_hz, lines_per_period_requested, repetition, line, …)` con `set_index(...).unstack()`, o en `(line_time_us_requested, repetition, line, …)` con una lista explícita; con puntos repetidos, `ValueError`. Se usa el `lpp` **pedido**, porque el efectivo cambia con cada punto y daría una grilla diagonal. Si las tomas tienen distinta cantidad de líneas, `ValueError`: usar `take(i)` |
 
 Uso desde una notebook (reemplaza la carga de `frequency_analysis_2.py`):
 
@@ -734,7 +760,7 @@ for i in range(m.n_takes):   # reproceso, cada toma con su fondo
 | Aplicación | Compone `AcquisitionSession(spectrometer, processing, presets_dir=…)`, aloja `MeasurementView` y persiste `AcquisitionPreferences`. Al cerrar, pide confirmación, llama a `cancel()`, espera `finished` y luego llama a `shutdown()` | Pasa `presets_dir`, por defecto `<AppConfigLocation>/presets/acquisition/` |
 | Visualización | No la conoce; se coordina por la reserva | La vista se pausa al iniciar y se retoma al liberar |
 | h5py ≥ 3.15 y git | Formato de datos; commit en `provenance.py` (`git rev-parse HEAD` y `git status --porcelain` en la carpeta del paquete) | Agregar h5py a `pyproject.toml`. Sin git, `git_commit = null` con un aviso |
-| Notebooks y scripts | `load_measurement()`, `MeasurementRunner`, `scripts/measure.py --preset P [--sim] [--camera img0] [--data-root D] [--yes]` | Reemplazan `test_*.py` y la carga por nombre de archivo |
+| Notebooks y scripts | `load_measurement()`, `MeasurementRunner`, `scripts/measure.py [--preset] P [--sim] [--camera img0] [--calibration C] [--processing J] [--data-root D] [--yes]` (un nombre suelto se busca en `scripts/presets/`; con `--sim`, el aviso de fondo apaga las franjas del simulador) | Reemplazan `test_*.py` y la carga por nombre de archivo |
 
 ### Interfaces de Usuario
 
