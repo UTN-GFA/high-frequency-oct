@@ -186,11 +186,11 @@ src/hfoct/
 tests/
 └── processing/
     ├── conftest.py          Eje λ con la calibración real y un Processor por defecto
-    ├── synthetic.py         Calibración actual, interferogramas sintéticos y frames
+    ├── synthetic.py         Calibración de load_calibration(), interferogramas sintéticos y frames
     ├── test_axis.py         k uniforme, OPD máxima, resolución del detector, ejes inválidos
     ├── test_config.py       Validaciones, valores por defecto, avisos, with_opd_step, to_dict/from_dict
     ├── test_background.py   from_lines, E7, matches, to_dict/from_dict
-    ├── test_processor.py    OPD recuperada, CZT contra ZoomFFT (≤ 1·10⁻⁵), resta de fondo, ventanas de frame_mean, frame = arreglos, orden de líneas, NaN, hilos
+    ├── test_processor.py    OPD recuperada (también la de SimulationModel), CZT contra ZoomFFT (≤ 1·10⁻⁵), resta de fondo, ventanas de frame_mean, frame = arreglos, orden de líneas, NaN, hilos
     └── test_session.py      pytest-qt: estados, señales, reconstrucción y respaldo
 scripts/
 └── bench_processing.py      Benchmark del presupuesto de rendimiento
@@ -554,7 +554,11 @@ Reglas de transición:
 
 - `set_config()` funciona en los dos estados. En `READY` reconstruye el `Processor` y emite `processorChanged`.
 - `preview()` devuelve `None` en `NO_AXIS`.
-- Cada reconstrucción emite primero `configChanged` (si cambió) y después `processorChanged`. Los workers usan el `Processor` recibido a partir del frame siguiente.
+- Cada cambio emite, en este orden y solo lo que cambió: `backgroundChanged`, `configChanged`, `processorChanged`, `stateChanged` y, al final, `errorOccurred` por cada mensaje (S1, S2 y S4). Los workers usan el `Processor` recibido a partir del frame siguiente.
+- `set_config()` verifica C9 en los dos estados: sin fondo, `"reference"` lanza `ProcessingConfigError` también en `NO_AXIS`.
+- Desconectar (`infoChanged(None)`) no borra el fondo: si se reconecta el mismo equipo, se vuelve a usar. Un equipo con otro `camera_id` u otro `n_pixels` lo borra (S4); si el modo no era `"reference"`, solo se emite `backgroundChanged(None)`, sin mensaje.
+- En S2 la configuración del usuario se conserva, y `preview()` devuelve `None`. S1 solo restablece la banda: si la banda ya era automática, es S2.
+- **Construcción.** Lo que se corrige al construir (S4 por arrancar con `"reference"`, y S1 o S2 si el espectrómetro ya está conectado) queda aplicado en `config` y en `error_message` sin emitir `configChanged`, porque todavía no hay receptores. El `errorOccurred` de esos mensajes se emite en la primera vuelta del bucle de eventos (`QTimer.singleShot(0)`), así lo recibe la Aplicación aunque conecte la señal después de construir la sesión.
 - Adquisición copia `processor` al iniciar la medición y no sigue los cambios posteriores, como fija la [arquitectura](arquitectura.md#estado-compartido-de-la-aplicación).
 
 ```mermaid
@@ -602,6 +606,12 @@ sequenceDiagram
 | Implementación (F1b): con `"frame_mean"`, la media de cada ventana ignora las líneas no finitas | Si no, una línea con `NaN` (E3) dejaría en `NaN` las 100 líneas de su ventana |
 | Implementación (F1b): `resample()` devuelve la señal con el fondo ya restado | Es la señal que entra a la transformada, que es lo útil para inspeccionar. Para ver las líneas sin fondo alcanza con un `Processor` con `background_mode = "none"` |
 | Implementación (F1b): `BackgroundReference.from_lines()` acepta `n_pixels` opcional, y las excepciones derivan además de `ValueError` | `from_lines()` no conoce el eje, así que E7 («la forma no termina en `n_pixels`») solo se puede verificar si quien captura lo pasa. `ValueError` sigue el criterio de `InvalidSettingsError` |
+| Implementación (F3a): `ProcessingSession` se reexporta con importación diferida (PEP 562) | El Model y las notebooks importan `hfoct.processing` sin cargar PySide6 |
+| Implementación (F3a): orden fijo de las señales (`backgroundChanged`, `configChanged`, `processorChanged`, `stateChanged`, `errorOccurred`), solo las que cambiaron | Generaliza «`configChanged` antes que `processorChanged`»: quien recibe `processorChanged` ya ve la configuración y el fondo nuevos, y el mensaje llega con el estado ya publicado |
+| Implementación (F3a): los mensajes de la construcción (S4 al arrancar con `"reference"`; S1 o S2 con el equipo ya conectado) se emiten en la primera vuelta del bucle de eventos, con la corrección ya aplicada | En el constructor todavía no hay receptores conectados: la barra de estado de la Aplicación no los vería |
+| Implementación (F3a): C9 se verifica también en `NO_AXIS`; desconectar conserva el fondo y solo un equipo distinto lo borra; en S2 se conserva la configuración del usuario | El fondo no depende del eje sino del equipo, así que reconectar el mismo no obliga a capturarlo de nuevo. Conservar la configuración en S2 permite volver a `READY` con ella si llega un eje válido |
+| Implementación (F3a): `spectrometer` es opcional en el constructor | Las pruebas, y una notebook que quiera la sesión, la usan sin espectrómetro con `set_wavelength_axis()` |
+| Pendiente de F1b, hecho en F3a: `bench_processing.py` y las pruebas toman el eje de `load_calibration()`, y el benchmark genera sus frames con `SimulationModel`; una prueba cruzada recupera la OPD del simulador con los tres modos de fondo (error ≤ 0,6 bins; 0,7 con `"frame_mean"`) | Una sola fuente para la calibración. El eje es idéntico bit a bit al de la copia anterior, así que los resultados de las pruebas no cambian. Los frames del benchmark son los mismos salvo el signo de la oscilación de la OPD |
 
 ### Temas abiertos
 
@@ -625,7 +635,7 @@ sequenceDiagram
 
 ### Interfaces Internas
 
-Lo que reexporta `hfoct/processing/__init__.py`: `ProcessingConfig`, `SpectralAxis`, `ResolvedConfig`, `BackgroundReference`, `Processor`, `ProcessedFrame`, `Peaks`, `ProcessingSession`, `ProcessingError`, `ProcessingConfigError`, `ProcessingInputError`, `MAX_LENGTH_OPD`, `FRAME_MEAN_LINES` y `PROCESSING_VERSION`.
+Lo que reexporta `hfoct/processing/__init__.py`: `ProcessingConfig`, `SpectralAxis`, `ResolvedConfig`, `BackgroundReference`, `Processor`, `ProcessedFrame`, `Peaks`, `ProcessingSession`, `ProcessingError`, `ProcessingConfigError`, `ProcessingInputError`, `MAX_LENGTH_OPD`, `FRAME_MEAN_LINES` y `PROCESSING_VERSION`. `ProcessingSession` se importa en el primer acceso (PEP 562): importar el paquete no importa Qt, así las notebooks no cargan PySide6.
 
 #### `Processor` (Model)
 
@@ -671,11 +681,11 @@ Con varios fondos (uno por combinación de parámetros, [A6 de adquisicion.md](a
 
 | Método | Hilo | Propósito | Errores |
 |--------|------|-----------|---------|
-| `ProcessingSession(spectrometer: SpectrometerSession, config: ProcessingConfig \| None = None, parent: QObject \| None = None)` | GUI | Conecta `spectrometer.infoChanged` y toma el eje de `spectrometer.info` si ya hay equipo | — |
+| `ProcessingSession(spectrometer: SpectrometerSession \| None = None, config: ProcessingConfig \| None = None, parent: QObject \| None = None)` | GUI | Conecta `spectrometer.infoChanged` y toma el eje de `spectrometer.info` si ya hay equipo. Sin `spectrometer` (pruebas), el eje llega con `set_wavelength_axis()` | `TypeError` si `config` no es `ProcessingConfig` |
 | `set_config(config: ProcessingConfig) -> None` | GUI, ≤ 5 ms | Valida, reconstruye y emite. No hace nada si `config` es igual a la vigente | `ProcessingConfigError` (S3) |
 | `preview(config: ProcessingConfig) -> ResolvedConfig \| None` | GUI | Valores derivados y avisos sin aplicar nada. No verifica C9, porque el fondo no cambia la banda ni los valores derivados | `ProcessingConfigError` (C1–C8) |
 | `reset_band() -> None` | GUI | `set_config(replace(config, min_opd_nm=None, max_opd_nm=None))` | — |
-| `set_background(reference: BackgroundReference \| None) -> None` | GUI, ≤ 5 ms | Reemplaza el fondo. Si el modo es `"reference"`, reconstruye el `Processor` y emite `processorChanged`. La captura la hace quien lee las líneas, con `BackgroundReference.from_lines()` | `ProcessingInputError` si `counts` no tiene `n_pixels` elementos; con `None` y modo `"reference"`, S4 |
+| `set_background(reference: BackgroundReference \| None) -> None` | GUI, ≤ 5 ms | Reemplaza el fondo. Si el modo es `"reference"`, reconstruye el `Processor` y emite `processorChanged`; en otro modo solo emite `backgroundChanged`. La captura la hace quien lee las líneas, con `BackgroundReference.from_lines()`. En `NO_AXIS` no se puede verificar el largo: se verifica al llegar el eje (S4) | `ProcessingInputError` si `counts` no tiene `n_pixels` elementos; `TypeError` con otro tipo; con `None` y modo `"reference"`, S4 |
 | `set_wavelength_axis(wavelength_nm: ndarray \| None) -> None` (`Slot`) | GUI | La llama la propia sesión ante `infoChanged`. Es pública para las pruebas | S1, S2 por señal |
 
 #### Señales
