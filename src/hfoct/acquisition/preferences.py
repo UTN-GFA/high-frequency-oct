@@ -87,7 +87,9 @@ class AcquisitionPreferences:
             raise ValueError(msg)
         last = data.get("last_config")
         try:
-            last_config = MeasurementConfig.from_dict(last) if last is not None else None
+            last_config = (
+                MeasurementConfig.from_dict(last) if last is not None else None
+            )
         except MeasurementConfigError as error:
             msg = f"La última configuración es inválida: {error}"
             raise ValueError(msg) from error

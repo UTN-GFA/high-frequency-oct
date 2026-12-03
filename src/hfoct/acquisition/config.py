@@ -95,7 +95,8 @@ def _float(  # noqa: PLR0913
         left = "(" if low_open else "["
         right = ")" if high_open else "]"
         _fail(
-            f"{name} debe estar en {left}{low:g}, {high:g}{right} (se recibió {number:g})",
+            f"{name} debe estar en {left}{low:g}, {high:g}{right} "
+            f"(se recibió {number:g})",
             name,
             code,
         )
@@ -182,9 +183,7 @@ def _build[T](cls: type[T], data: Mapping[str, Any], what: str) -> T:
         ) from error
 
 
-def _from_union[T](
-    data: object, kinds: Mapping[str, type[T]], what: str
-) -> T:
+def _from_union[T](data: object, kinds: Mapping[str, type[T]], what: str) -> T:
     mapping = _check_mapping(data, what)
     kind = mapping.get("kind")
     if kind not in kinds:
@@ -257,7 +256,9 @@ class ExplicitLineTimes(_Serializable):
                 non-finite or non-positive value.
 
         """
-        _set(self, "line_times_us", _positive_values("line_times_us", self.line_times_us))
+        _set(
+            self, "line_times_us", _positive_values("line_times_us", self.line_times_us)
+        )
 
 
 @dataclass(frozen=True)
@@ -359,7 +360,12 @@ class LineTimeMinus(_Serializable):
         _set(
             self,
             "margin_us",
-            _int("margin_us", self.margin_us, MIN_LINE_TIME_MARGIN_US, LINE_TIME_RANGE_US[1]),
+            _int(
+                "margin_us",
+                self.margin_us,
+                MIN_LINE_TIME_MARGIN_US,
+                LINE_TIME_RANGE_US[1],
+            ),
         )
         low, high = INTEGRATION_TIME_RANGE_US
         _set(self, "cap_us", _optional_int("cap_us", self.cap_us, low, high))
@@ -390,7 +396,9 @@ class FractionOfLineTime(_Serializable):
         _set(
             self,
             "fraction",
-            _float("fraction", self.fraction, low=0, high=1, low_open=True, high_open=True),
+            _float(
+                "fraction", self.fraction, low=0, high=1, low_open=True, high_open=True
+            ),
         )
         low, high = INTEGRATION_TIME_RANGE_US
         _set(self, "cap_us", _optional_int("cap_us", self.cap_us, low, high))
@@ -448,7 +456,11 @@ class FixedDuration(_Serializable):
             MeasurementConfigError: If not finite or not positive.
 
         """
-        _set(self, "duration_s", _float("duration_s", self.duration_s, low=0, low_open=True))
+        _set(
+            self,
+            "duration_s",
+            _float("duration_s", self.duration_s, low=0, low_open=True),
+        )
 
 
 @dataclass(frozen=True)
@@ -652,7 +664,10 @@ class MeasurementConfig:
             MeasurementConfigError: If a field has an invalid type or value.
 
         """
-        if not isinstance(self.name, str) or not 1 <= len(self.name.strip()) <= MAX_NAME_LENGTH:
+        if (
+            not isinstance(self.name, str)
+            or not 1 <= len(self.name.strip()) <= MAX_NAME_LENGTH
+        ):
             _fail(
                 f"El nombre debe tener entre 1 y {MAX_NAME_LENGTH} caracteres",
                 "name",
@@ -673,16 +688,26 @@ class MeasurementConfig:
                 value = getattr(self, name)
                 _fail(f"{name} tiene un tipo inválido: {type(value).__name__}", name)
         _choice("line_time_rounding", self.line_time_rounding, ROUNDING_MODES)
-        _set(self, "repetitions", _int("repetitions", self.repetitions, 1, MAX_REPETITIONS))
+        _set(
+            self,
+            "repetitions",
+            _int("repetitions", self.repetitions, 1, MAX_REPETITIONS),
+        )
         _choice("order", self.order, ORDERS)
         _set(self, "gain", _optional_int("gain", self.gain, *GAIN_RANGE))
         _set(self, "offset", _optional_int("offset", self.offset, *OFFSET_RANGE))
-        _set(self, "settle_s", _float("settle_s", self.settle_s, low=0, high=MAX_SETTLE_S))
+        _set(
+            self,
+            "settle_s",
+            _float("settle_s", self.settle_s, low=0, high=MAX_SETTLE_S),
+        )
         _choice("processing_timing", self.processing_timing, PROCESSING_TIMINGS)
         _set(
             self,
             "rate_tolerance",
-            _float("rate_tolerance", self.rate_tolerance, low=0, high=1, high_open=True),
+            _float(
+                "rate_tolerance", self.rate_tolerance, low=0, high=1, high_open=True
+            ),
         )
         _bool("restore_settings", self.restore_settings)
 

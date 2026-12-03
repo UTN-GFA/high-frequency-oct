@@ -453,8 +453,8 @@ def check_rate(
     if delta <= 0:
         return RateCheck(math.nan, rate_ok=True, deviation_s=math.nan)
     deviation = float(r[last] - r[first])
-    observed = (period_s + deviation / delta) * US_PER_S
-    rate_ok = abs(deviation) <= max(tolerance * delta * period_s, latency_s)
+    observed = float((period_s + deviation / delta) * US_PER_S)
+    rate_ok = bool(abs(deviation) <= max(tolerance * delta * period_s, latency_s))
     return RateCheck(observed, rate_ok=rate_ok, deviation_s=deviation)
 
 
@@ -658,7 +658,11 @@ class MeasurementRunner:
             details = "; ".join(str(issue) for issue in plan.errors)
             msg = f"El plan tiene errores: {details}"
             raise MeasurementSetupError(msg, plan.errors)
-        store = self._store_arg if self._store_arg is not None else Hdf5Store(self._data_root)
+        store = (
+            self._store_arg
+            if self._store_arg is not None
+            else Hdf5Store(self._data_root)
+        )
         started_at = _now()
         pc_start = self._clock.now()
         try:
@@ -673,9 +677,9 @@ class MeasurementRunner:
             info=info,
             settings_before=settings_before,
             processor=processor,
-            background=background if background is not None else (
-                processor.background if processor is not None else None
-            ),
+            background=background
+            if background is not None
+            else (processor.background if processor is not None else None),
             store=store,
             folder=folder,
             started_at=started_at,
@@ -809,7 +813,9 @@ class _Execution:
     def _initial_manifest(self) -> dict[str, Any]:
         config = self.config
         resolved = self.plan.resolved
-        applied = self.processor is not None and (config.save.peaks or config.save.spectra)
+        applied = self.processor is not None and (
+            config.save.peaks or config.save.spectra
+        )
         return {
             "format": FORMAT,
             "format_version": FORMAT_VERSION,
@@ -862,7 +868,9 @@ class _Execution:
                 "file": result.file,
                 "status": result.status.value,
                 "line_time_us": settings.line_time_us if settings else None,
-                "integration_time_us": settings.integration_time_us if settings else None,
+                "integration_time_us": settings.integration_time_us
+                if settings
+                else None,
                 "n_lines": take.point.n_lines,
                 "lost_lines": result.lost_lines,
                 "rate_ok": result.rate_ok,
@@ -900,7 +908,8 @@ class _Execution:
             status, error = RunStatus.FAILED, f"Error inesperado: {unexpected}"
         return self._finish(status, error)
 
-    def _run_all(self) -> tuple[RunStatus, str | None]:
+    # One return per exception: the table of A4, kept flat on purpose.
+    def _run_all(self) -> tuple[RunStatus, str | None]:  # noqa: C901, PLR0911
         try:
             self._backgrounds()
         except _CancelledError:
@@ -926,7 +935,7 @@ class _Execution:
                 return outcome
         return RunStatus.COMPLETED, None
 
-    def _run_take(self, take: Take) -> tuple[RunStatus, str | None] | None:
+    def _run_take(self, take: Take) -> tuple[RunStatus, str | None] | None:  # noqa: PLR0911
         self.current_take = take
         started = self.clock.now()
         try:
@@ -1094,7 +1103,9 @@ class _Execution:
 
     def _capture(self, key: int, settings: SensorSettings) -> BackgroundEntry:
         n_ref = self.plan.background_lines[key]
-        logger.info("Capturando el fondo b%02d con %s (%d líneas)", key, settings, n_ref)
+        logger.info(
+            "Capturando el fondo b%02d con %s (%d líneas)", key, settings, n_ref
+        )
         read = self.read(settings, n_ref, MeasurementPhase.BACKGROUND)
         frame = read.frame
         reference = BackgroundReference.from_lines(
@@ -1151,7 +1162,10 @@ class _Execution:
         read = self.read(settings, point.n_lines, MeasurementPhase.RUNNING)
         frame = read.frame
         rate = check_rate(
-            read.obs_t_s, read.obs_lines, settings.line_time_us, self.config.rate_tolerance
+            read.obs_t_s,
+            read.obs_lines,
+            settings.line_time_us,
+            self.config.rate_tolerance,
         )
         if not rate.rate_ok:
             self.warn(
@@ -1175,7 +1189,8 @@ class _Execution:
                 writer.write("raw", np.asarray(frame.lines), compress=True)
             writer.write("line_times_s", frame.line_times_s - self.pc_start)
             writer.write(
-                "rate_obs_t_s", np.asarray(read.obs_t_s, dtype=np.float64) - self.pc_start
+                "rate_obs_t_s",
+                np.asarray(read.obs_t_s, dtype=np.float64) - self.pc_start,
             )
             writer.write("rate_obs_lines", np.asarray(read.obs_lines, dtype=np.int64))
             processing_status, processing_error, edge = self._process(
@@ -1192,7 +1207,14 @@ class _Execution:
                 status = TakeStatus.OK
             writer.set_attrs(
                 self._take_attrs(
-                    take, read, rate, status, processing_status, processing_error, edge, stale
+                    take,
+                    read,
+                    rate,
+                    status,
+                    processing_status,
+                    processing_error,
+                    edge,
+                    stale,
                 )
             )
             file = writer.commit()
@@ -1314,7 +1336,9 @@ class _Execution:
             "status": status.value,
             "processing_status": processing_status,
             "processing_error": processing_error,
-            "background_key": key if key is not None and key in self.backgrounds else -1,
+            "background_key": key
+            if key is not None and key in self.backgrounds
+            else -1,
             "background_stale": stale,
             "edge_peak_fraction": edge,
         }
@@ -1374,7 +1398,10 @@ class _Execution:
         pc_end = self.clock.now()
         duration = pc_end - self.pc_start
         offset_change = (finished_at - self.started_at).total_seconds() - duration
-        if isinstance(self.clock, SystemClock) and abs(offset_change) > CLOCK_JUMP_WARNING_S:
+        if (
+            isinstance(self.clock, SystemClock)
+            and abs(offset_change) > CLOCK_JUMP_WARNING_S
+        ):
             self.warn(
                 f"El reloj del sistema saltó {offset_change:+.1f} s durante la "
                 "medición; los instantes relativos no cambian"

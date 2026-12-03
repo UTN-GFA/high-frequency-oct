@@ -529,7 +529,13 @@ def _expand(
     config: MeasurementConfig, gain: int, offset: int, lines_per_frame: int
 ) -> _Expansion:
     points: list[SweepPoint] = []
-    flagged: dict[str, list[int]] = {"V1": [], "V2": [], "V4cap": [], "V5": [], "V8": []}
+    flagged: dict[str, list[int]] = {
+        "V1": [],
+        "V2": [],
+        "V4cap": [],
+        "V5": [],
+        "V8": [],
+    }
     violations: list[tuple[int, str]] = []
     max_error = 0.0
     low, high = LINE_TIME_RANGE_US
@@ -607,12 +613,16 @@ def plan_measurement(  # noqa: C901, PLR0912, PLR0915
     """
     ctx = context if context is not None else PlanContext()
     info = ctx.info
-    lines_per_frame = info.lines_per_frame if info is not None else DEFAULT_LINES_PER_FRAME
+    lines_per_frame = (
+        info.lines_per_frame if info is not None else DEFAULT_LINES_PER_FRAME
+    )
     n_pixels = info.n_pixels if info is not None else N_PIXELS
     max_read = ctx.max_read_lines
     if max_read is None:
         max_read = info.max_read_lines if info is not None else DEFAULT_MAX_READ_LINES
-    base = ctx.current_settings if ctx.current_settings is not None else DEFAULT_SETTINGS
+    base = (
+        ctx.current_settings if ctx.current_settings is not None else DEFAULT_SETTINGS
+    )
     gain = config.gain if config.gain is not None else base.gain
     offset = config.offset if config.offset is not None else base.offset
     processor = ctx.processor
@@ -811,7 +821,8 @@ def plan_measurement(  # noqa: C901, PLR0912, PLR0915
             issues.add(
                 "V11",
                 "error",
-                "Sin señal cruda, ni picos ni transformada: no se guardaría ninguna señal",
+                "Sin señal cruda, ni picos ni transformada: no se guardaría "
+                "ninguna señal",
                 field_name="save",
             )
         else:
@@ -945,7 +956,7 @@ def _with_key(point: SweepPoint, key: int | None) -> SweepPoint:
     return replace(point, background_key=key)
 
 
-def take_bytes(
+def take_bytes(  # noqa: PLR0913
     n_lines: int,
     config: MeasurementConfig,
     lines_per_frame: int,
@@ -996,7 +1007,9 @@ def _estimate(  # noqa: PLR0913
     length_opd: int | None,
     cost: CostModel,
 ) -> Estimate:
-    kinds = dict.fromkeys(("raw", "spectra", "peaks", "times", "background", "overhead"), 0)
+    kinds = dict.fromkeys(
+        ("raw", "spectra", "peaks", "times", "background", "overhead"), 0
+    )
     write_rate = cost.write_mb_s * MB
     background_s = 0.0
     previous = current

@@ -314,7 +314,10 @@ class _Hdf5TakeWriter:
     ) -> None:
         try:
             self._h5().create_dataset(
-                name, shape=shape, dtype=dtype, **self._options(shape, compress=compress)
+                name,
+                shape=shape,
+                dtype=dtype,
+                **self._options(shape, compress=compress),
             )
         except OSError as error:
             msg = f"No se pudo crear {name} en {self._partial.name}: {error}"
@@ -440,7 +443,9 @@ class Hdf5Store:
         try:
             self.data_root.mkdir(parents=True, exist_ok=True)
             for suffix in range(1, 10_000):
-                candidate = self.data_root / (base if suffix == 1 else f"{base}-{suffix}")
+                candidate = self.data_root / (
+                    base if suffix == 1 else f"{base}-{suffix}"
+                )
                 try:
                     candidate.mkdir()
                 except FileExistsError:
@@ -450,7 +455,10 @@ class Hdf5Store:
                 logger.info("Carpeta de la medición: %s", candidate)
                 return candidate
         except OSError as error:
-            msg = f"No se pudo crear la carpeta de la medición en {self.data_root}: {error}"
+            msg = (
+                f"No se pudo crear la carpeta de la medición en {self.data_root}: "
+                f"{error}"
+            )
             raise StorageError(msg) from error
         msg = f"Demasiadas carpetas llamadas {base} en {self.data_root}"
         raise StorageError(msg)
@@ -537,7 +545,12 @@ class Hdf5Store:
                     group.attrs["n_lines"] = reference.n_lines
                     group.attrs["camera_id"] = reference.camera_id
                     group.attrs["captured_at"] = reference.captured_at
-                    for name in ("gain", "offset", "integration_time_us", "line_time_us"):
+                    for name in (
+                        "gain",
+                        "offset",
+                        "integration_time_us",
+                        "line_time_us",
+                    ):
                         group.attrs[name] = getattr(reference.settings, name)
                     group.create_dataset("counts", data=reference.counts)
                     if entry.lines is not None:

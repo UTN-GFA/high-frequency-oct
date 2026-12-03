@@ -1,4 +1,4 @@
-"""Reading a saved measurement from a notebook: ``load_measurement()`` (A8).
+r"""Reading a saved measurement from a notebook: ``load_measurement()`` (A8).
 
 Every read opens the HDF5 file, reads and closes it, so no file stays open on
 Windows. Arrays are read only when asked for.
@@ -6,7 +6,7 @@ Windows. Arrays are read only when asked for.
 Example::
 
     from hfoct.acquisition import load_measurement
-    m = load_measurement(r"D:\\hfoct-datos\\2026-11-26_153012_barrido-espejo")
+    m = load_measurement(r"D:\hfoct-datos\2026-11-26_153012_barrido-espejo")
     ds = m.to_xarray(("raw", "line_times_s", "peak_opd_nm"), grid=True)
     peaks = m.processor(0).peaks_from_lines(m.take(0).raw)
 """
@@ -202,7 +202,7 @@ def _same(value: object, wanted: object) -> bool:
     if isinstance(value, float) or isinstance(wanted, float):
         try:
             a, b = float(value), float(wanted)  # type: ignore[arg-type]
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             return False
         if math.isnan(a) and math.isnan(b):
             return True
@@ -227,7 +227,11 @@ class Measurement:
     """
 
     def __init__(
-        self, path: Path, meta: Mapping[str, Any], status: str, takes: Sequence[TakeData]
+        self,
+        path: Path,
+        meta: Mapping[str, Any],
+        status: str,
+        takes: Sequence[TakeData],
     ) -> None:
         """Create the object; use :func:`load_measurement` instead.
 
@@ -481,7 +485,7 @@ def _to_grid(dataset: "xr.Dataset") -> "xr.Dataset":
     if len(set(keys)) != len(keys):
         msg = f"Hay puntos repetidos en {index}: no se puede armar la grilla"
         raise ValueError(msg)
-    return dataset.set_index(take=index).unstack("take")
+    return dataset.set_index(take=index).unstack("take").transpose(*index, ...)
 
 
 def load_measurement(path: str | Path) -> Measurement:
@@ -528,7 +532,11 @@ def load_measurement(path: str | Path) -> Measurement:
         takes = [t for t in takes if t.attrs.get("measurement_id") == measurement_id]
         takes.sort(key=lambda t: t.index)
     else:
-        files = [folder / entry["file"] for entry in meta.get("takes", []) if entry.get("file")]
+        files = [
+            folder / entry["file"]
+            for entry in meta.get("takes", [])
+            if entry.get("file")
+        ]
         missing = [f.name for f in files if not f.exists()]
         if missing:
             msg = f"Faltan archivos de toma: {missing}"

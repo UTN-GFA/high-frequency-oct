@@ -40,7 +40,7 @@ def _git(*args: str) -> str | None:
             timeout=GIT_TIMEOUT_S,
             check=True,
         )
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return None
     return result.stdout
 
