@@ -201,7 +201,9 @@ tests/spectrometer/
 ├── test_controller.py          Reservas, preempción, ring, pérdidas (SimulatedDriver + VirtualClock)
 ├── test_simulation.py          Señal cos(k·OPD), saturación, semántica del ring, reglas y fallas
 ├── test_preferences.py         to_dict()/from_dict()
+├── qt_helpers.py               Registro de señales, simulador con compuerta (pytest-qt)
 ├── test_session.py             Señales y hilo de E/S (pytest-qt)
+├── test_panel.py               Habilitación de controles, validación y «Aplicar» (pytest-qt)
 └── test_hardware.py            @pytest.mark.hardware: caracterización de los temas abiertos
 ```
 
@@ -577,6 +579,13 @@ Reglas de transición:
 | `SpectrometerController` suma `shutdown()`, el context manager, `remove_listener()`, `max_read_lines` y el aviso `on_warning`; `SpectrometerListener` documenta los métodos. Decidido en F1a | `shutdown()` necesita invalidar reservas, algo que solo el controlador puede hacer; la sesión lo envuelve. `on_warning` lleva a la sesión el reemplazo de una calibración inválida, que la tabla de errores pide avisar |
 | Si en `frame_timeout_s` llegan bloques pero se pierden todos, el `ReadTimeoutError` lo dice. Decidido en F1a | Una lectura que nunca alcanza al grabber (copia tan lenta como la adquisición, ring chico) no debe esperar para siempre, pero el mensaje «no llegó un bloque» sería falso |
 | El paquete reexporta además `VirtualClock`, `Fault`, `FaultKind`, `GrabberPort` y `SpectrometerListener`. Decidido en F1a | Las pruebas de Adquisición y Visualización usan el reloj virtual y la inyección de fallas, y solo pueden importar la API pública |
+| `SpectrometerSession` y `SpectrometerPanel` se reexportan con importación diferida (PEP 562). Decidido en F3a | `processor.py` importa `Frame` del paquete: una importación directa haría cargar PySide6 (y QtWidgets) al Model de Procesamiento y a las notebooks. Es la misma regla que con pylablib |
+| La sesión reutiliza `SpectrometerController.State`, y sus propiedades leen el controlador (salvo `cameras` y `error_message`); el *listener* y el worker de E/S emiten las señales desde el hilo donde ocurre el cambio. Decidido en F3a | Un solo estado verdadero. Las señales con conexión encolada llegan a la interfaz en orden; una propiedad puede adelantarse a su señal, nunca atrasarse |
+| `request_settings()` desconectada guarda el pedido y emite `settingsChanged` en el acto; la conexión lee `settings` al ejecutarse, y un pedido hecho con una conexión ya encolada se aplica además después de ella. Decidido en F3a | Así el último pedido gana también entre `connect_camera()` y el momento en que el hilo de E/S conecta |
+| Un pedido en cola se descarta cuando se concede una reserva con `lock_settings` (en `on_settings_locked`), y también si `apply_requested()` lanza `SettingsLockedError`. El aviso llega por `errorOccurred`, seguido de `settingsChanged` con lo vigente para que el panel vuelva a esos valores. Decidido en F3a | Descartar en el momento del bloqueo no depende de cuándo el hilo de E/S atienda la cola: el pedido no se aplica después de la medición |
+| `disconnect_camera()` rechaza en el acto solo con `settings_locked`; otro dueño no preemptible se informa por `errorOccurred` cuando el controlador lanza `SpectrometerBusyError`. Decidido en F3a | El controlador no expone si la reserva activa es preemptible; `lock_settings` identifica a la medición, que es el caso del panel |
+| El *listener* y el worker de E/S guardan una referencia débil a la sesión. Decidido en F3a | Con referencias fuertes la sesión queda en un ciclo, y el recolector cíclico puede liberarla desde otro hilo: borrar un `QObject` fuera de su hilo cerró el proceso con una violación de acceso en las pruebas |
+| La sesión agrega las propiedades `controller` y `calibration` (con *setter*), y el constructor acepta un controlador ya armado, `settings` y `calibration`. Decidido en F3a | La Aplicación pasa los parámetros y la calibración de las preferencias; Visualización puede registrar un *listener* propio para `on_preemption_requested` sin pasar por el hilo de la interfaz |
 
 ### Temas abiertos
 
@@ -608,7 +617,7 @@ Se reexportan en `hfoct/spectrometer/__init__.py`:
 - `SpectrometerDriver`, `GrabberPort`, `CobraDriver`, `SimulatedDriver`, `SimulationModel`, `VirtualClock`, `Fault`, `FaultKind` (las pruebas de los otros módulos usan el reloj virtual y la inyección de fallas);
 - las excepciones.
 
-Importar el paquete no importa pylablib.
+Importar el paquete no importa pylablib ni Qt: `SpectrometerSession` y `SpectrometerPanel` se importan en el primer acceso (PEP 562), así el Model y las notebooks no cargan PySide6.
 
 #### Propiedades de `SpectrometerSession`
 
@@ -620,16 +629,20 @@ Importar el paquete no importa pylablib.
 | `settings` | `SensorSettings` | `settingsChanged` | Conectado: los efectivamente aplicados. Desconectado: los que se aplicarán al conectar |
 | `owner` | `str \| None` | `ownerChanged` | Dueño de la reserva activa (`"live_view"`, `"acquisition"`, `"spectrometer"`) |
 | `settings_locked` | `bool` | `settingsLockedChanged` | Hay una reserva activa con `lock_settings` |
-| `error_message` | `str` | `errorOccurred` | Último error, en español |
+| `error_message` | `str` | `errorOccurred` | Último error o aviso, en español |
+| `calibration` | `Calibration \| str \| Path \| None` | — | Calibración que usa la próxima conexión (la de las preferencias); se puede reemplazar. Agregada en F3a |
+| `controller` | `SpectrometerController` | — | El controlador envuelto, para registrar *listeners* propios y para diagnóstico. Agregada en F3a |
+
+El constructor es `SpectrometerSession(driver, *, settings=DEFAULT_SETTINGS, calibration=None, parent=None)`: `driver` puede ser un `SpectrometerDriver` o un `SpectrometerController` ya armado, y `settings` son los que se aplican al conectar. Hay que llamar a `shutdown()` antes de descartar la sesión, porque detiene el hilo de E/S.
 
 #### Métodos de `SpectrometerSession`
 
 | Método | Hilo | Propósito | Errores |
 |--------|------|-----------|---------|
 | `refresh_cameras() -> None` | GUI, no bloquea | Lista las cámaras en el hilo de E/S | Error → `errorOccurred` |
-| `connect_camera(camera_id: str) -> None` | GUI, no bloquea | [A4](#a4-conexión) con `settings` y la calibración de las preferencias | Fuera de `DISCONNECTED` → `RuntimeError`; fallas → `errorOccurred` |
-| `disconnect_camera() -> None` | GUI, no bloquea | Preempta a la vista, `lsc 0` y cierra | Medición activa → `SpectrometerBusyError` |
-| `request_settings(settings: SensorSettings) -> None` | GUI, no bloquea | Encola el pedido; gana el último. Se aplica según [A3](#a3-aplicar-parámetros) | `SettingsLockedError`; fallas → `errorOccurred` y `settingsChanged` con lo vigente |
+| `connect_camera(camera_id: str) -> None` | GUI, no bloquea | [A4](#a4-conexión) con `settings` y `calibration`, leídos cuando el hilo de E/S ejecuta la conexión | Fuera de `DISCONNECTED`, o con una conexión ya encolada → `RuntimeError`; fallas → `errorOccurred` |
+| `disconnect_camera() -> None` | GUI, no bloquea | Preempta a la vista, `lsc 0` y cierra. Desconectada, no hace nada | Reserva con `lock_settings` activa → `SpectrometerBusyError`; otro dueño no preemptible → `errorOccurred`; en `CONNECTING` o `DISCONNECTING` → `RuntimeError` |
+| `request_settings(settings: SensorSettings) -> None` | GUI, no bloquea | Conectada, encola el pedido; gana el último, y se aplica según [A3](#a3-aplicar-parámetros). Desconectada, lo guarda para la conexión y emite `settingsChanged` en el acto | `SettingsLockedError`; fallas → `errorOccurred` y `settingsChanged` con lo vigente |
 | `reserve(owner: str, *, preemptible: bool = False, lock_settings: bool = False, timeout_s: float = 5.0) -> SpectrometerReservation` | Trabajo; bloquea hasta `timeout_s` | Concede la reserva y preempta si corresponde | `NotConnectedError`, `SpectrometerBusyError`, `ReservationTimeoutError`; desde el hilo GUI → `RuntimeError` |
 | `load_calibration(path: str) -> None` (entregable 2) | GUI, no bloquea | Valida, guarda la ruta y emite `infoChanged` | `CalibrationError` → `errorOccurred` |
 | `shutdown(timeout_s: float = 5.0) -> None` | GUI; bloquea hasta `timeout_s` | Al cerrar: preempta, espera las reservas, desconecta y detiene el hilo de E/S. Si vence `timeout_s` con una reserva activa, la invalida (sus lecturas lanzan `ReservationError`) y desconecta igual | — |
@@ -645,7 +658,7 @@ Importar el paquete no importa pylablib.
 | `ownerChanged` | `object` (`str \| None`) | Se concedió o liberó una reserva |
 | `preemptionRequested` | `str` | Se pide al dueño indicado que libere |
 | `settingsLockedChanged` | `bool` | Cambió el bloqueo de parámetros |
-| `errorOccurred` | `str` | Error de una operación del hilo de E/S |
+| `errorOccurred` | `str` | Error de una operación del hilo de E/S, o aviso para el usuario: calibración reemplazada por la por defecto (`on_warning`) y pedido del panel descartado por el bloqueo |
 
 Las señales se emiten desde el hilo donde ocurre el cambio; Qt las encola hacia los receptores de la interfaz.
 
@@ -780,4 +793,11 @@ Va en el panel izquierdo de la [ventana principal](arquitectura.md#ventana-princ
 | Mensaje de validación | `InvalidSettingsError.violations` del borrador |
 | «Aplicar» (o Enter) | `request_settings(borrador)`. Los campos vuelven a los valores aplicados con `settingsChanged` |
 | «Calibración» | `info.calibration_source` y `calibration_date`. En el entregable 2, un botón para `load_calibration()` |
-| «En uso por» | `owner`, traducido: `live_view` → «vista en vivo», `acquisition` → «medición» |
+| «En uso por» | `owner`, traducido: `live_view` → «vista en vivo», `acquisition` → «medición», `spectrometer` → «desconexión»; libre, «—» |
+
+Detalles de la implementación (F3a):
+
+- La lista «Cámara» y «Act.» solo se habilitan desconectado, y «Conectar» necesita una cámara en la lista: la Aplicación llama a `refresh_cameras()` al arrancar.
+- Los campos se deshabilitan también en `FAULTED`. «Aplicar» se habilita solo si el borrador es válido y distinto de `settings`.
+- «Calibración sin fuente» se detecta comparando la fuente y los coeficientes de `info` con la calibración empaquetada, porque `SpectrometerInfo` no lleva `is_default`.
+- La línea de derivados usa coma decimal: «10 kHz · 12 bit · bloque 10 ms», «15,3 Hz · 12 bit · bloque 6,55 s». Antes de conectar usa `L` = 100.
