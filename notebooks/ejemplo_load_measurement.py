@@ -77,7 +77,12 @@ m = load_measurement(summary.folder)
 print(m)
 print("Estado:", m.status, "· tomas:", m.n_takes)
 take = m.take(2)
-print({k: take.attrs[k] for k in ("frequency_hz", "line_time_us_requested", "line_time_us")})
+print(
+    {
+        k: take.attrs[k]
+        for k in ("frequency_hz", "line_time_us_requested", "line_time_us")
+    }
+)
 
 # %% [markdown]
 # ## 3. Vista `xarray` en grilla
@@ -91,8 +96,15 @@ print(ds)
 
 fig, ax = plt.subplots()
 for frequency in ds.frequency_hz.values:
-    point = ds.sel(frequency_hz=frequency, lines_per_period_requested=16.0, repetition=0)
-    ax.plot(point.line_times_s * 1e3, point.peak_opd_nm / 1e3, ".", label=f"{frequency:g} Hz")
+    point = ds.sel(
+        frequency_hz=frequency, lines_per_period_requested=16.0, repetition=0
+    )
+    ax.plot(
+        point.line_times_s * 1e3,
+        point.peak_opd_nm / 1e3,
+        ".",
+        label=f"{frequency:g} Hz",
+    )
 ax.set_xlabel("t desde el inicio (ms)")
 ax.set_ylabel("OPD del pico (µm)")
 ax.legend()

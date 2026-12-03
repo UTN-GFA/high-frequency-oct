@@ -7,7 +7,7 @@ warnings and estimates, asks for confirmation and leaves the measurement in
 Usage::
 
     uv run python scripts/measure.py scripts/presets/barrido-rapido.json --sim --yes
-    uv run python scripts/measure.py barrido-espejo --camera img0 --data-root D:/hfoct-datos
+    uv run python scripts/measure.py barrido-espejo --data-root D:/hfoct-datos
 
 A bare preset name is looked up in ``scripts/presets/``. With ``--sim`` the
 background prompts "cover the arm" by turning the fringes of the simulator
@@ -145,7 +145,8 @@ def print_summary(summary: MeasurementSummary) -> None:
     )
     if estimate is not None:
         print(
-            f"Duración: {summary.duration_s:.1f} s (estimado {estimate.duration_s:.1f} s)"
+            f"Duración: {summary.duration_s:.1f} s "
+            f"(estimado {estimate.duration_s:.1f} s)"
         )
         print(
             f"Tamaño: {summary.bytes_written / MB:.2f} MB "
