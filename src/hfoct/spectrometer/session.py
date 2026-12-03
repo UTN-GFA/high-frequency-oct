@@ -29,7 +29,6 @@ from hfoct.spectrometer.errors import (
     NotConnectedError,
     SettingsLockedError,
     SpectrometerBusyError,
-    SpectrometerError,
 )
 from hfoct.spectrometer.settings import DEFAULT_SETTINGS, SensorSettings
 from hfoct.spectrometer.types import SpectrometerInfo
@@ -499,10 +498,16 @@ class _IoWorker(QObject):
         settings = session._take_pending()
         if settings is None:
             return
-        controller = self._controller
-        if controller.state is SpectrometerController.State.DISCONNECTED:
+        if self._controller.state is SpectrometerController.State.DISCONNECTED:
             session._store_desired(settings)
             return
+        if not self._apply(session, settings):
+            # Failed: the fields go back to the settings in force.
+            session.settingsChanged.emit(session.settings)
+
+    def _apply(self, session: SpectrometerSession, settings: SensorSettings) -> bool:
+        """Apply a panel request; report failures. Returns whether it is settled."""
+        controller = self._controller
         try:
             controller.apply_requested(settings)
         except SettingsLockedError as error:
@@ -511,22 +516,19 @@ class _IoWorker(QObject):
             session._report(message)
         except NotConnectedError as error:
             if session._shut_down:
-                return
+                return True
             if controller.state is SpectrometerController.State.DISCONNECTED:
                 # Disconnected meanwhile: keep it for the next connection.
                 session._store_desired(settings)
-                return
+                return True
             logger.warning("No se aplicaron los parámetros: %s", error)
             session._report(f"No se aplicaron los parámetros: {error}")
-        except SpectrometerError as error:
+        except Exception as error:
             logger.exception("No se aplicaron los parámetros %s", settings)
             session._report(f"No se aplicaron los parámetros: {error}")
-        except Exception as error:
-            logger.exception("Error inesperado al aplicar %s", settings)
-            session._report(f"No se aplicaron los parámetros: {error}")
         else:
-            return
-        session.settingsChanged.emit(session.settings)
+            return True
+        return False
 
 
 def _check_settings(settings: object) -> None:
