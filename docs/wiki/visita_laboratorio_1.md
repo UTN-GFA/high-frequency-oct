@@ -114,10 +114,10 @@ El script:
 - [ ] Verificar la medición desde Python:
 
 ```powershell
-uv run python -c "from hfoct.acquisition import load_measurement as L; import sys; m = L(sys.argv[1]); print(m.status, m.n_takes); print(m.to_xarray(('peak_opd_nm',), grid=True).peak_opd_nm.median(dim='line').values)" "D:\hfoct-datos\<carpeta de la medición>"
+uv run python -c "from hfoct.acquisition import load_measurement as L; import sys; m = L(sys.argv[1]); print(m.status, m.n_takes); print((m.to_xarray(('peak_opd_nm',), grid=True).peak_opd_nm.median(dim='line') / 1e3).round(1).values)" "D:\hfoct-datos\<carpeta de la medición>"
 ```
 
-- [ ] La mediana de los picos de cada toma tiene que quedar cerca de la OPD del espejo, no pegada al borde inferior de la banda (≈ 20 µm). Si queda en el borde, anotarlo: la resta de fondo no está funcionando con el equipo real.
+- [ ] El comando muestra la mediana de los picos de cada toma, en µm. Tiene que quedar cerca de la OPD del espejo, no pegada al borde inferior de la banda (≈ 20 µm). Si queda en el borde, anotarlo: la resta de fondo no está funcionando con el equipo real.
 
 ## 7. Opcional: período real de línea (H3, ≈ 10 min)
 
