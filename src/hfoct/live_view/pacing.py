@@ -29,12 +29,17 @@ class Pacer:
         """
         self._clock = clock
         self._period_s = 0.0
+        self._last_start_s: float | None = None
         self.period_s = period_s
         self._due_s = clock()
 
     @property
     def period_s(self) -> float:
-        """Time between turns; a change applies from the next cycle."""
+        """Time between turns.
+
+        A change moves the next turn to ``last start + new period``, so a
+        faster rate does not wait for the turn of the slower one.
+        """
         return self._period_s
 
     @period_s.setter
@@ -43,6 +48,8 @@ class Pacer:
             msg = f"period_s must be > 0, got {period_s!r}"
             raise ValueError(msg)
         self._period_s = float(period_s)
+        if self._last_start_s is not None:
+            self._due_s = self._last_start_s + self._period_s
 
     @property
     def due_s(self) -> float:
@@ -52,6 +59,7 @@ class Pacer:
     def reset(self) -> None:
         """Make the next turn now."""
         self._due_s = self._clock()
+        self._last_start_s = None
 
     def wait_s(self) -> float:
         """Return how long until the next turn; 0 if it already came.
@@ -70,6 +78,7 @@ class Pacer:
 
         """
         start = max(self._due_s, self._clock())
+        self._last_start_s = start
         self._due_s = start + self._period_s
         return start
 
