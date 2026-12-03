@@ -1,0 +1,8 @@
+{
+  "format_version": 1,
+  "model": "Cobra SRC",
+  "coefficients_nm": [794.223, 0.0462979, -2.60004e-6, -1.48385e-11],
+  "source": "Constantes de src/WasatchAPI.py; origen sin documentar",
+  "date": null,
+  "spectrometer_serial": null
+}

@@ -1,9 +1,9 @@
 ---
 title: Espectrómetro
 status: Revisado
-date: 2026-11-27
+date: 2026-12-03
 author: Claude (agente de diseño)
-version: 0.2
+version: 0.3
 ---
 
 # Especificación de Diseño de Software: Espectrómetro
@@ -185,18 +185,22 @@ src/hfoct/spectrometer/
 ├── types.py                    SpectrometerInfo, Frame, StreamStatus, DeviceIdentity, RawBlock (Model)
 ├── timing.py                   LineClock: ancla y tiempos por línea           (Model)
 ├── controller.py               SpectrometerController, SpectrometerReservation, FrameStream (Model)
+├── preferences.py              SpectrometerPreferences                        (Model)
 ├── driver.py                   SpectrometerDriver y GrabberPort (Protocol)    (Infraestructura)
 ├── cobra.py                    CobraDriver y secuencias de comandos           (Infraestructura)
-├── simulation.py               SimulationModel, SimulatedDriver, VirtualClock (Infraestructura)
+├── simulation.py               SimulationModel, SimulatedDriver, VirtualClock, Fault (Infraestructura)
 ├── session.py                  SpectrometerSession, _IoWorker                 (ViewModel)
 ├── panel.py                    SpectrometerPanel                              (View)
 └── data/default_calibration.json
 tests/spectrometer/
+├── conftest.py, helpers.py     Reloj virtual, simulador, controlador conectado, listener que registra
 ├── test_settings.py            Rangos, regla int/ltm, profundidad de bit
 ├── test_calibration.py         Carga, monotonía, valores verificados
 ├── test_timing.py              Ancla por mínima latencia, huecos
 ├── test_cobra_commands.py      Orden de comandos y respuestas, con FakeGrabber
 ├── test_controller.py          Reservas, preempción, ring, pérdidas (SimulatedDriver + VirtualClock)
+├── test_simulation.py          Señal cos(k·OPD), saturación, semántica del ring, reglas y fallas
+├── test_preferences.py         to_dict()/from_dict()
 ├── test_session.py             Señales y hilo de E/S (pytest-qt)
 └── test_hardware.py            @pytest.mark.hardware: caracterización de los temas abiertos
 ```
@@ -204,7 +208,7 @@ tests/spectrometer/
 #### Pautas de implementación
 
 - **pylablib se importa solo dentro de `cobra.py`, y al usarse.** Así el simulador corre en una PC sin NI-IMAQ.
-- **Disciplina de *locks*.** El *lock* del driver (`threading.RLock`) se toma por llamada al driver y nunca más de 0,1 s mientras se espera un bloque: `poll()` se llama con `timeout_s ≤ 0,1 s`. El de arbitraje (`threading.Condition`) nunca se toma mientras se tiene el del driver.
+- **Disciplina de *locks*.** El *lock* del driver (`threading.RLock`) se toma por paso de lectura (`poll()`, `read()` y la verificación posterior, [A5](#a5-lectura-del-ring)) y nunca más de 0,1 s mientras se espera un bloque: `poll()` se llama con `timeout_s ≤ 0,1 s`. El de arbitraje (`threading.Condition`) nunca se toma mientras se tiene el del driver. Los *listeners* se llaman sin ningún *lock* tomado.
 - **Nada se corrige en silencio.** Un valor fuera de rango lanza `InvalidSettingsError`. No se recorta ni se ajusta otro parámetro, como hace el código actual.
 - **Los tiempos de espera derivan de `ltm`**, con `frame_timeout_s = max(1 s, 3 · L · ltm)`. Las esperas se hacen de a 0,1 s como máximo, para atender la preempción y la cancelación.
 - **Cada constante de hardware cita su fuente** en un comentario (manual y página).
@@ -249,6 +253,7 @@ Constantes de `settings.py`:
 
 | Constante | Valor | Fuente |
 |-----------|-------|--------|
+| `N_PIXELS` | 2048 | Arreglo lineal de 2048 píxeles (Manual Cobra §1.1 y Tabla 1). Agregada en F1a |
 | `GAIN_RANGE` | 0 a 255 | Manual Cobra §2.3, p. 8 |
 | `OFFSET_RANGE` | 0 a 255 | Manual Cobra §2.3, p. 8 |
 | `INTEGRATION_TIME_RANGE_US` | 1 a 32 767 | Manual Cobra §2.3, p. 9 |
@@ -272,7 +277,7 @@ Un JSON por espectrómetro. Se carga al conectar, en este orden: el archivo que 
 }
 ```
 
-`Calibration` (Model): `coefficients_nm: tuple[float, ...]` en potencias crecientes del índice de píxel, `source: str`, `date: str | None`, `spectrometer_serial: str | None`, `wavelength_nm(n_pixels) -> ndarray` y `validate(n_pixels)`. La carga es `load_calibration(path: str | Path | None = None) -> Calibration`: con `None` usa el archivo por defecto, y ante un JSON ilegible o inválido lanza `CalibrationError`.
+`Calibration` (Model): `coefficients_nm: tuple[float, ...]` en potencias crecientes del índice de píxel, `source: str`, `date: str | None`, `spectrometer_serial: str | None`, `model: str | None`, `is_default: bool` (no se guarda en el JSON ni participa de `==`; el panel lo usa para «Calibración sin fuente»), `wavelength_nm(n_pixels) -> ndarray`, `validate(n_pixels)`, `to_dict()` y `from_dict()`. La carga es `load_calibration(path: str | Path | None = None, *, n_pixels: int = 2048) -> Calibration`: con `None` usa el archivo por defecto, valida la monotonía sobre `n_pixels` píxeles, y ante un JSON ilegible o inválido lanza `CalibrationError`. `connect()` acepta una `Calibration`, una ruta o `None`.
 
 #### Preferencias
 
@@ -317,13 +322,19 @@ El orden del paso 4 mantiene la regla `int ≤ ltm − 2` en el estado intermedi
 - si `ltm` sube: `int_viejo ≤ ltm_viejo − 2 ≤ ltm_nuevo − 2`;
 - si `ltm` baja: `int_nuevo ≤ ltm_nuevo − 2 < ltm_viejo − 2`.
 
+**Estado desconocido.** Al conectar y al restaurar no se conocen los registros del equipo (`configure(None, destino)`): se envían todos los campos, y `int` pasa por el pivote `int 1`, que cumple la regla con cualquier `ltm` ≥ 25 µs: `lsc 0`, `gain`, `offset`, `int 1`, `ltm`, `int`, `lsc 1`. Si el destino ya tiene `int` = 1, se omite el pivote.
+
+**Sin cambios.** Si los parámetros pedidos son los vigentes, no se envía nada ni se reinicia el stream.
+
+El plan de comandos es una función pura (`configuration_commands()` en `driver.py`) que comparten `CobraDriver` y el simulador.
+
 **Cada comando.** Se vacía el puerto (`serial_flush`), se escribe `"<cmd> <valor>\r"` y se lee una línea con un tiempo máximo de 2 s.
 
-- `<ok>`: correcto.
-- `<err>`: `CommandRejectedError`.
+- Contiene `<err>`: `CommandRejectedError`.
+- Contiene `<ok>`: correcto.
 - Otra respuesta o sin respuesta: `CommunicationError`.
 
-**Si falla a mitad de la secuencia,** se intenta una vez restaurar los últimos parámetros buenos, enviando todos los campos y luego `lsc 1`. Si la restauración funciona, se relanza el error original y los parámetros quedan como estaban. Si no, el estado pasa a `FAULTED`.
+**Si falla a mitad de la secuencia,** el driver lanza en el primer comando que falla y el controlador intenta una vez restaurar los últimos parámetros buenos con `configure(None, último_bueno)`, que envía todos los campos y luego `lsc 1`. Si la restauración funciona, se relanza el error original, los parámetros quedan como estaban y el stream, si lo había, se reinicia con ellos. Si no, el estado pasa a `FAULTED` y el error original lleva una nota (`add_note`) que lo dice.
 
 #### A4. Conexión
 
@@ -332,11 +343,13 @@ Sigue el orden del Manual Cobra §1.4:
 1. `IMAQCamera(camera_id)`.
 2. Se envía `\r`; la respuesta es el modelo, por ejemplo `Cobra SRC` (paso 9). Si no responde, el modelo queda como `"Cobra (sin identificar)"`, con un aviso.
 3. `init` (debe preceder a cualquier otro comando), `lsc 0` y `ats 0`.
-4. Se aplican todos los parámetros con [A3](#a3-aplicar-parámetros), sin stream abierto.
-5. Se leen del grabber `get_data_dimensions()`, que da (`P`, `L`), y los atributos `BITSPERPIXEL`, `BYTESPERPIXEL`, `FRAMEWAIT_MSEC` y `get_device_info()`. Se registran.
-   - Si `P ≠ 2048`, se lanza `SpectrometerError` («archivo de cámara inesperado»).
-   - Si `FRAMEWAIT_MSEC` < 500, se avisa, como advierte pylablib (`IMAQ.py:108`).
-6. Se carga y valida la calibración y se arma `SpectrometerInfo`.
+4. Se leen del grabber `get_data_dimensions()`, que con la indexación por defecto de pylablib (`"rct"`: filas, columnas) da (`L`, `P`), y los atributos `BITSPERPIXEL`, `BYTESPERPIXEL`, `FRAMEWAIT_MSEC` y `get_device_info()`. Se registran. Los datos del código anterior lo confirman: sus bloques tienen forma `(n, 100, 2048)`.
+   - Si `P ≠ 2048` o `BYTESPERPIXEL ≠ 2`, el controlador lanza `SpectrometerError` («archivo de cámara inesperado») y cierra. Con otro tamaño, pylablib no entregaría `uint16`.
+   - Si `FRAMEWAIT_MSEC` < 500, se avisa, como advierte pylablib (`IMAQ.py:108`). Al iniciar un stream, si el bloque dura más que `FRAMEWAIT_MSEC`, también se avisa (H6).
+5. Se aplican todos los parámetros con [A3](#a3-aplicar-parámetros) (`configure(None, settings)`), sin stream abierto.
+6. Se carga y valida la calibración y se arma `SpectrometerInfo`. Si la calibración pedida es ilegible o inválida, se usa la por defecto y los *listeners* reciben `on_warning`.
+
+Los pasos 1 a 4 son `driver.open()`; el 5 y el 6, del controlador. Si algo falla, se cierra el driver y el estado vuelve a `DISCONNECTED`. Si llega un `shutdown()` mientras se conecta, `connect()` lo detecta al terminar, cierra y lanza `RuntimeError`.
 
 Desconectar: cerrar el stream, `lsc 0` y `close()`. Es idempotente y registra los errores sin relanzarlos.
 
@@ -346,18 +359,21 @@ Cada stream guarda: `n_slots` (tamaño real del ring), `last` (último bloque en
 
 - **Margen de una ranura.** El bloque `m` se está escribiendo en la ranura del bloque `m − n_slots`. Por eso, el primer bloque seguro es `oldest = max(0, m − n_slots + 1)`. pylablib usa `m − n_slots` (`camera.py:863`), así que se pide el rango explícito.
 - **Verificación posterior a la copia.** Tras copiar los bloques `[f, e)`, se vuelve a leer `m'`. Los bloques `j < m' − n_slots + 1` pudieron sobrescribirse durante la copia: se quitan del principio y se cuentan como perdidos.
-- **Reinicio concurrente.** El estado del stream (`n_slots`, `last`, `generation` y el ancla) solo cambia con el *lock* del driver tomado. Cada lectura guarda `g = generation` al obtener `m`. Si tras `read()` resulta `generation ≠ g`, porque el hilo de E/S aplicó un pedido del panel ([A3](#a3-aplicar-parámetros), paso 6), descarta lo copiado, pone `last = −1` y vuelve a esperar en el ring nuevo.
+- **Reinicio concurrente.** El estado del stream (`n_slots`, `last`, `generation` y el ancla) solo cambia con el *lock* del driver tomado. Cada paso de lectura (`poll()`, `read()` y el `poll(0)` de la verificación) corre con el *lock* tomado, así que el hilo de E/S solo puede reiniciar el stream entre dos pasos; aun así, cada paso guarda `g = generation` al obtener `m`, y si tras `read()` resulta `generation ≠ g` (un reinicio reentrante), descarta lo copiado y vuelve a esperar en el ring nuevo, con `last = −1`. Un reinicio en medio de `read_lines()` no puede ocurrir, porque los pedidos del panel esperan; si ocurriera, sería `CommunicationError`.
 - **`read_latest()`.** Se espera hasta que `m − 1 > last`, consultando de a 0,1 s como máximo y revisando la preempción. Luego:
   - `perdidas = max(0, oldest − (last + 1)) · L`;
   - `descartadas = (m − 1 − max(last + 1, oldest)) · L`;
-  - se copia el bloque `m − 1` y `last = m − 1`.
+  - se copia el bloque `m − 1` y `last = m − 1`;
+  - si la verificación posterior muestra que el bloque se sobrescribió durante la copia, se cuenta como perdido y se espera el siguiente. Las pérdidas pendientes se suman al `lost_lines` del próximo `Frame` entregado.
+  - Con el `timeout_s` por defecto, un reinicio recalcula el tiempo máximo con los parámetros nuevos; un `timeout_s` explícito conserva su plazo.
 - **`read_available(max_lines)`.** Copia `[max(last + 1, oldest), min(m, f + max_lines / L))`, en orden. No hay descartes: todo lo que falta son pérdidas.
 - **`read_lines(N)`.**
-  1. Abre un stream temporal con el perfil `MEASUREMENT`.
-  2. Reserva `out = empty((ceil(N / L) · L, P), uint16)` y lo llena con lecturas como las de `read_available()`, revisando `cancel` y llamando a `progress` en cada bloque.
+  1. Abre un stream temporal con el perfil `MEASUREMENT`. Si la reserva ya tiene un stream abierto, lanza `ReservationError`.
+  2. Reserva `out = empty((ceil(N / L) · L, P), uint16)` y lo llena con lecturas como las de `read_available()`, de a 64 bloques como máximo por `read()` (acota el tiempo con el *lock* tomado), revisando `cancel` y la preempción y llamando a `progress` tras cada copia, sin *locks* tomados.
   3. Cierra el stream y devuelve las primeras N líneas.
   - Si hubo pérdidas y `allow_loss=False`, lanza `LinesLostError`.
   - Con `allow_loss=True`, sigue leyendo hasta juntar N líneas **reales**: nunca rellena. Los huecos quedan a la vista en `line_times_s`, que salta donde faltan líneas, y en `Frame.lost_lines`.
+  - El plazo `frame_timeout_s` se renueva con cada copia. Si en ese plazo llegan bloques pero se pierden todos (la lectura no alcanza al grabber), el `ReadTimeoutError` lo dice.
   - Mientras corre, los pedidos del panel esperan a que termine, así no se mezclan configuraciones.
 - **pylablib.** Se usa `set_frame_format("chunks")` y `read_multiple_images(rng=(f, e), missing_frame="skip", return_rng=True)`, y se concatena en `out`.
   - pylablib ya copia cada bloque (`IMAQ.py:543`), así que marcar el arreglo como de solo lectura no cuesta otra copia.
@@ -391,6 +407,8 @@ retención_s = n_slots · L · T
 
 pylablib recorta `nframes` en silencio al máximo de buffers del driver (`IMAQ.py:468`). Por eso `driver.start_acquisition()` devuelve el tamaño real, y si es menor que el pedido se registra un aviso.
 
+El `ceil` se calcula en enteros (µs), para que 0,25 s con bloques de 2,5 ms den exactamente 100 bloques. Si el mínimo y el presupuesto se contradicen, gana el presupuesto. `open_stream(buffer_s=…)` reemplaza la retención del perfil.
+
 | Perfil | `buffer_s` | Mínimo | Presupuesto | `ltm` 25 µs | `ltm` 100 µs |
 |--------|-----------|--------|-------------|-------------|--------------|
 | `LIVE` | 0,25 | 8 | 64 MiB | 100 bloques, 41 MB | 25 bloques, 10 MB |
@@ -409,14 +427,17 @@ Eso coincide con el **Cobra SRC** (800–880 nm y 0,04 nm/px, Tabla 1) y no con 
 
 #### A9. Simulador
 
-- **Reloj.** Se inyecta: `perf_counter` por defecto, o `VirtualClock` en las pruebas. Con `t0` en `start_acquisition`, `m = floor((clock() − t0) / (L·T))`. El ring tiene la misma semántica que IMAQ: lo que no se lee se sobrescribe. Los bloques se generan recién al leerse.
+- **Reloj.** Se inyecta: `perf_counter` por defecto, o `VirtualClock` en las pruebas (`now()`, `sleep()`, que avanza el tiempo en lugar de esperar, y `advance()`). Con `t0` en `start_acquisition`, `m = floor((clock() − t0) / (L·T))`. El ring tiene la misma semántica que IMAQ: lo que no se lee se sobrescribe, y `read()` todavía entrega el bloque `m − n_slots`, como pylablib. Los bloques se generan recién al leerse. `poll()` duerme hasta el próximo bloque, así que con `VirtualClock` las pruebas no esperan y los tiempos reconstruidos son exactos.
 - **Señal.** `I_n(p) = base + A · (int / 90 µs) · S(k_p) · [1 + V·cos(k_p · OPD(t_n))] + ruido`, con:
-  - `k_p = 2π / λ_p` y `S` una gaussiana en k;
-  - `OPD(t) = OPD₀ − β·sin(2πft)`, con los valores del simulador actual (300 µm, 50 µm y 0,4 Hz), que son parámetros de prueba y no datos del equipo;
+  - `k_p = 2π / λ_p` y `S` una gaussiana en k, de semiancho a 1/e de 0,3·Δk (FWHM de 0,50·Δk, como en el simulador anterior);
+  - `OPD(t) = OPD₀ − β·sin(2πft)`, con los valores del simulador actual (300 µm, 50 µm y 0,4 Hz), que son parámetros de prueba y no datos del equipo. `t` es el instante del reloj en que termina la línea `n`, `t0 + (n + 1)·T`;
+  - por defecto `base` = 100 cuentas, `A` = 1800 cuentas, `V` = 0,8 y un ruido gaussiano de 5 cuentas (0 lo desactiva);
   - el resultado se redondea a `uint16` y se recorta a `[0, 2^bit_depth − 1]`, para emular la saturación.
+- **OPD de referencia.** `SimulationModel.opd_nm(t)` da la OPD real en cada instante: con `VirtualClock`, `opd_nm(frame.line_times_s)` es la OPD con que se generó cada línea, para que Procesamiento la use como referencia. `SimulationModel.counts(line_times_s, …)` genera líneas sin driver, para las notebooks y el benchmark.
 - **Lo que no modela.** `gain` y `offset`, porque su efecto en el equipo no está documentado ([temas abiertos](#temas-abiertos)).
-- **Reglas del manual.** Configurar mientras escanea o con un stream abierto lanza `AssertionError`, para detectar errores del controlador en las pruebas.
-- **Inyección de fallas.** `inject(fault)` admite `COMMAND_ERR`, `SERIAL_TIMEOUT`, `STALL` (deja de producir bloques), `OVERWRITE(n)` y `GRABBER_LOST(n)`.
+- **Reglas del manual.** Un comando antes de `init`, configurar mientras escanea o con la adquisición en marcha, o romper `int ≤ ltm − 2` en cualquier estado intermedio lanza `AssertionError`, para detectar errores del controlador en las pruebas. Los registros emulados arrancan en los valores de Getting Started p. 11.
+- **Inyección de fallas.** `inject(fault)` con `Fault.command_err(n, after=k)` (`<err>` en `n` comandos tras `k` buenos; los anteriores quedan aplicados, como en el equipo), `Fault.serial_timeout(n, after=k)`, `Fault.stall()` (deja de producir bloques hasta `clear_faults()`, y luego sigue desde el mismo bloque), `Fault.overwrite(n)` (el próximo `read()` encuentra sus primeros `n` bloques sobrescritos) y `Fault.grabber_lost(n)`. `inject()` y `clear_faults()` se pueden llamar desde otro hilo.
+- **Parámetros de prueba.** `max_buffer_frames` emula el recorte del ring de pylablib, `copy_s_per_block` hace que cada copia tarde en el reloj (para probar la verificación posterior a la copia) y `max_poll_timeout_s` registra el mayor `timeout_s` pedido a `poll()`.
 
 #### A10. Verificación del código actual
 
@@ -517,7 +538,8 @@ Reglas de transición:
 - **En `Preemptando`,** la marca `preemption_requested` de la reserva activa se enciende, se emite `preemptionRequested(owner)` y toda lectura de esa reserva lanza `PreemptedError`.
 - **Traspaso.** Si al liberar hay un pedido pendiente, la reserva pasa directamente a ese pedido y se emite solo `ownerChanged(nuevo_dueño)`, sin un `None` intermedio. Así la vista en vivo no intenta reservar en el medio.
 - **`settings_locked`** es verdadero mientras la reserva activa tiene `lock_settings=True`.
-- **Desconectar** usa internamente una reserva exclusiva: preempta a la vista y falla si hay una medición.
+- **Pedido del panel en curso.** Una reserva se concede recién cuando termina el pedido del panel que se está aplicando, así un `lock_settings` nunca convive con un cambio del panel.
+- **Desconectar** usa internamente una reserva exclusiva (dueño `"spectrometer"`), que se admite también en `FAULTED`: preempta a la vista y falla si hay una medición.
 
 ### Registro de Decisiones
 
@@ -543,6 +565,18 @@ Reglas de transición:
 | Conexión automática al arrancar solo con `--sim`; con el equipo real, nunca. Decidido por el usuario el 2026-11-27 | Conectar ocupa el equipo real. Con el simulador no hay nada que ocupar, y ahorra un paso en el desarrollo |
 | Verificar parámetros por consulta (`gain` sin argumento): **Pendiente** para el entregable 2 | El formato de la respuesta no está documentado |
 | `Frame`, `RawBlock` y `SpectrometerInfo` validan sus arreglos al crearse (forma; `uint16` y contiguo para las cuentas; `float64` para los tiempos) y lanzan `ValueError` o `TypeError` sin convertir. `Frame` agrega las propiedades `n_lines` y `n_pixels`. Implementado en F0 | Un arreglo mal formado falla donde se produce y no en Procesamiento. No se convierte para no copiar ni ocultar un error del driver |
+| Con el estado del equipo desconocido (`configure(None, …)`: conexión y restauración), `int` pasa por el pivote `int 1`. Decidido en F1a | Tras `init` o tras una secuencia cortada no se sabe si el `ltm` del equipo es el viejo o el nuevo, y ningún orden de `int` y `ltm` garantiza `int ≤ ltm − 2` en el estado intermedio. `int 1` cumple la regla con cualquier `ltm` ≥ 25. Cuesta un comando. Alternativa descartada: el orden del ejemplo del manual, que puede violar la regla si el equipo la valida (H2) |
+| La restauración de A3 la hace el controlador con `configure(None, último_bueno)`; el driver lanza en el primer comando que falla. Decidido en F1a | Un solo lugar para los dos drivers: el simulador, con fallas por comando que dejan aplicados los anteriores, prueba la misma restauración que el Cobra. La secuencia de restauración que llega al puerto serie se prueba con `CobraDriver` y el grabber falso |
+| `get_data_dimensions()` da (`L`, `P`), no (`P`, `L`). Corregido en F1a | Con la indexación por defecto de pylablib (`"rct"`) devuelve (filas, columnas), y los `.npz` de `data/` guardan bloques `(n, 100, 2048)` |
+| `BYTESPERPIXEL ≠ 2` es un archivo de cámara inesperado, como `P ≠ 2048`. Decidido en F1a | pylablib arma el `dtype` con `BYTESPERPIXEL` (`IMAQ.py:527`) y `Frame` exige `uint16`. Es mejor fallar al conectar que en la primera lectura |
+| El `Protocol` del driver suma la propiedad `clock`, y `poll()` vuelve en el acto si `m` creció desde la llamada anterior; `poll(0)` lee `m` sin esperar. Decidido en F1a | El ancla y los plazos deben medirse en el reloj con que el driver produce los bloques: así el simulador con `VirtualClock` da tiempos exactos y pruebas que no dependen del reloj real. Volver en el acto evita sumar un bloque de latencia cuando llegaron bloques entre dos consultas |
+| El *lock* del driver se toma por paso de lectura (`poll`, `read` y el `poll(0)` posterior), no por llamada; `read_lines()` copia de a 64 bloques como máximo. Decidido en F1a | Un paso atómico impide que el ring cambie entre `poll()` y `read()`. La espera sigue acotada a 0,1 s, y la copia, a unos 26 MB. La verificación de `generation` se mantiene para un reinicio reentrante |
+| Aplicar los parámetros vigentes no hace nada, y una reserva se concede recién cuando termina un pedido del panel en curso. Decidido en F1a | Evita reiniciar el stream sin motivo, y que una reserva con `lock_settings` conviva con un cambio del panel empezado antes |
+| `StreamStatus` del entregable 1 llena también `acquired_frames`, `unread_frames`, `fill_ratio` y `grabber_lost_frames`, con lo que vio la última lectura. Decidido en F1a | `status()` no bloquea, así que no llama al driver. Leer `LOST_FRAMES` una vez por `Frame` cuesta poco y permite avisar en el registro desde el entregable 1 |
+| En A7, si el mínimo y el presupuesto se contradicen, gana el presupuesto, y el `ceil` se calcula en µs enteros. Decidido en F1a | El presupuesto protege la memoria. Con `float`, 0,25 s / 2,5 ms puede dar 101 bloques en lugar de 100 |
+| `SpectrometerController` suma `shutdown()`, el context manager, `remove_listener()`, `max_read_lines` y el aviso `on_warning`; `SpectrometerListener` documenta los métodos. Decidido en F1a | `shutdown()` necesita invalidar reservas, algo que solo el controlador puede hacer; la sesión lo envuelve. `on_warning` lleva a la sesión el reemplazo de una calibración inválida, que la tabla de errores pide avisar |
+| Si en `frame_timeout_s` llegan bloques pero se pierden todos, el `ReadTimeoutError` lo dice. Decidido en F1a | Una lectura que nunca alcanza al grabber (copia tan lenta como la adquisición, ring chico) no debe esperar para siempre, pero el mensaje «no llegó un bloque» sería falso |
+| El paquete reexporta además `VirtualClock`, `Fault`, `FaultKind`, `GrabberPort` y `SpectrometerListener`. Decidido en F1a | Las pruebas de Adquisición y Visualización usan el reloj virtual y la inyección de fallas, y solo pueden importar la API pública |
 
 ### Temas abiertos
 
@@ -567,12 +601,14 @@ Reglas de transición:
 
 Se reexportan en `hfoct/spectrometer/__init__.py`:
 
-- `SpectrometerSession`, `SpectrometerPanel`;
-- `SpectrometerController`, `SpectrometerReservation`, `FrameStream`, `StreamProfile`;
+- `SpectrometerSession`, `SpectrometerPanel` (F3a);
+- `SpectrometerController`, `SpectrometerListener`, `SpectrometerReservation`, `FrameStream`, `StreamProfile`;
 - `SensorSettings`, `DEFAULT_SETTINGS`, `SpectrometerInfo`, `Frame`, `StreamStatus`;
 - `Calibration`, `load_calibration`, `SpectrometerPreferences`;
-- `SpectrometerDriver`, `CobraDriver`, `SimulatedDriver`, `SimulationModel`;
+- `SpectrometerDriver`, `GrabberPort`, `CobraDriver`, `SimulatedDriver`, `SimulationModel`, `VirtualClock`, `Fault`, `FaultKind` (las pruebas de los otros módulos usan el reloj virtual y la inyección de fallas);
 - las excepciones.
+
+Importar el paquete no importa pylablib.
 
 #### Propiedades de `SpectrometerSession`
 
@@ -632,7 +668,7 @@ Es un context manager que solo usa el hilo dueño. Propiedades: `lines_per_frame
 |--------|---------|-----------|---------|
 | `read_latest(timeout_s: float \| None = None, cancel: threading.Event \| None = None) -> Frame` | Hasta el próximo bloque | Bloque más nuevo, con `L` líneas; descarta los anteriores. Un `ReadTimeoutError` con un `timeout_s` menor que el período de bloque es el uso normal de un bucle por turnos: se registra en nivel `DEBUG` | `ReadTimeoutError`, `ReadCancelledError`, `PreemptedError`, `ReservationError`, `CommunicationError` |
 | `read_available(timeout_s: float \| None = None, max_lines: int \| None = None, cancel: threading.Event \| None = None) -> Frame` (entregable 2) | Hasta tener al menos un bloque | Vacía el ring en orden: `k·L` líneas. Es el `read_stream` de `adquisicion_tiempo_memoria.md` | Igual que `read_latest` |
-| `status() -> StreamStatus` | No | Contadores (`lost_lines_total`, `skipped_lines_total`) desde el entregable 1; ocupación del ring y `grabber_lost_frames` en el 2 | — |
+| `status() -> StreamStatus` | No | Contadores (`lost_lines_total`, `skipped_lines_total`) desde el entregable 1. Ya en el 1, sin llamar al driver, `acquired_frames`, `unread_frames`, `fill_ratio` y `grabber_lost_frames` son los que vio la última lectura (`LOST_FRAMES` se lee una vez por `Frame` entregado); su versión exacta es del 2 | — |
 | `close() -> None` | Breve | Detiene el grabber. Es idempotente | — |
 
 Uso típico en la vista en vivo:
@@ -650,7 +686,10 @@ with session.reserve("live_view", preemptible=True) as reservation:
 
 #### `SpectrometerController` (sin Qt)
 
-Ofrece la misma reserva que la sesión, más `list_cameras()`, `connect(camera_id, settings, calibration) -> SpectrometerInfo`, `disconnect()`, `apply_requested(settings) -> SensorSettings` y `add_listener(listener)`. Todos bloquean en el hilo que los llama. El *listener* recibe `on_state`, `on_info`, `on_settings`, `on_owner`, `on_preemption_requested` y `on_settings_locked`.
+Ofrece la misma reserva que la sesión, más `list_cameras()`, `connect(camera_id, settings=DEFAULT_SETTINGS, calibration=None) -> SpectrometerInfo`, `disconnect(timeout_s=5.0)`, `apply_requested(settings) -> SensorSettings`, `shutdown(timeout_s=5.0)`, `add_listener(listener)` y `remove_listener(listener)`. Todos bloquean en el hilo que los llama. Propiedades: `state` (`SpectrometerController.State`, con los estados de [Gestión de Estado](#gestión-de-estado); la sesión lo reutiliza), `info`, `settings` (`None` desconectado), `owner`, `settings_locked`, `max_read_lines` y `driver`.
+
+- **`shutdown()`** preempta, espera a la reserva activa hasta `timeout_s`, la invalida si no libera (sus lecturas lanzan `ReservationError`), desconecta y rechaza cualquier uso posterior. `SpectrometerSession.shutdown()` lo envuelve. El controlador es además un context manager que llama a `shutdown()` al salir, para los scripts.
+- **El *listener*** es cualquier objeto con algunos de estos métodos: `on_state`, `on_info`, `on_settings`, `on_owner`, `on_preemption_requested`, `on_settings_locked` y `on_warning` (mensaje en español; hoy, la calibración inválida que se reemplazó por la por defecto). `SpectrometerListener` los documenta con implementaciones vacías. Se llaman desde el hilo donde ocurre el cambio y sin *locks* tomados; un error en un *listener* se registra y no se propaga.
 
 #### `Protocol` del driver
 
@@ -658,17 +697,20 @@ Ofrece la misma reserva que la sesión, más `list_cameras()`, `connect(camera_i
 
 | Método | Contrato | `CobraDriver` (pylablib 1.4.3) | `SimulatedDriver` |
 |--------|----------|--------------------------------|-------------------|
+| `clock` (propiedad) -> `Clock` | Reloj en que se observan los bloques; el controlador toma de él los `d_j` de [A6](#a6-reconstrucción-de-tiempos) y sus plazos | `perf_counter` | El inyectado: `perf_counter` o `VirtualClock` |
 | `list_cameras() -> list[str]` | Interfaces disponibles | `IMAQ.list_cameras()` | `["sim"]` |
 | `open(camera_id: str) -> DeviceIdentity` | Abre, identifica e `init`, sin aplicar parámetros | `IMAQCamera(id)`, `\r`, `init`, `lsc 0`, `ats 0`, atributos de [A4](#a4-conexión) | Identidad fija: `Cobra SRC (simulado)`, `L` = 100, `P` = 2048 |
 | `close() -> None` | Idempotente; registra los errores y no los lanza | `stop/clear_acquisition`, `lsc 0`, `close()` | Reinicia el estado |
-| `configure(current: SensorSettings \| None, target: SensorSettings) -> SensorSettings` | Requiere el grabber detenido. Pasos 2 a 5 de [A3](#a3-aplicar-parámetros); `None` envía todo | `serial_flush`, `serial_write`, `serial_readline` | Valida las reglas del manual y guarda los parámetros |
-| `start_acquisition(buffer_frames: int) -> int` | Ring nuevo, índices desde 0; devuelve el tamaño real | `setup_acquisition("sequence", n)`, `set_frame_format("chunks")`, `start_acquisition()`, `get_frames_status().buffer_size` | `t0 = clock()` |
+| `configure(current: SensorSettings \| None, target: SensorSettings) -> SensorSettings` | Requiere el grabber detenido. Pasos 2 a 5 de [A3](#a3-aplicar-parámetros) con `configuration_commands()`; `None` envía todo, con el pivote `int 1`. Lanza en el primer comando que falla; la restauración es del controlador | `serial_flush`, `serial_write`, `serial_readline` | Aplica los comandos a registros emulados, con las reglas del manual y las fallas inyectadas |
+| `start_acquisition(buffer_frames: int) -> int` | Ring nuevo, índices desde 0; devuelve el tamaño real | `setup_acquisition("sequence", n)`, `set_frame_format("chunks")`, `start_acquisition()`, `get_frames_status().buffer_size` | `t0 = clock()`; recorta a `max_buffer_frames` |
 | `stop_acquisition() -> None` | Idempotente | `stop_acquisition()`, `clear_acquisition()` | — |
-| `poll(timeout_s: float) -> int` | Espera hasta `timeout_s` por un bloque nuevo y devuelve `m`; no lanza por timeout. El controlador la llama con `timeout_s ≤ 0,1 s` | `wait_for_frame(since="now", timeout=…)` capturando `IMAQTimeoutError`, y `get_frames_status().acquired` | `sleep` hasta el próximo bloque |
-| `read(first: int, stop: int) -> RawBlock` | Bloques `[first, stop)` que sigan en el ring | `read_multiple_images(rng, missing_frame="skip", return_rng=True)` | Genera [A9](#a9-simulador) |
+| `poll(timeout_s: float) -> int` | Devuelve `m`. Si `m` creció desde la llamada anterior, vuelve en el acto; si no, espera hasta `timeout_s` por un bloque nuevo. No lanza por timeout. `poll(0)` lee `m` sin esperar (verificación posterior a la copia). El controlador la llama con `timeout_s ≤ 0,1 s` | `get_frames_status().acquired` y, si no creció, `wait_for_frame(since="now", timeout=…)` capturando `IMAQTimeoutError` | `sleep` del reloj hasta el próximo bloque |
+| `read(first: int, stop: int) -> RawBlock` | Bloques `[first, stop)` que sigan en el ring; `first_frame` puede ser mayor que `first` | `read_multiple_images(rng, missing_frame="skip", return_rng=True)`; los *chunks* `(n, L, P)` se apilan en `(n·L, P)` | Genera [A9](#a9-simulador) |
 | `grabber_lost_frames() -> int` | Acumulado desde el inicio | `get_grabber_attribute_value("LOST_FRAMES", 0)` | Contador de la falla inyectada |
 
-`GrabberPort` incluye `serial_write`, `serial_readline`, `serial_flush`, `setup_acquisition`, `set_frame_format`, `start_acquisition`, `stop_acquisition`, `clear_acquisition`, `wait_for_frame`, `get_frames_status`, `read_multiple_images`, `get_data_dimensions`, `get_grabber_attribute_value`, `get_device_info` y `close`.
+`GrabberPort` incluye `serial_write`, `serial_readline`, `serial_flush`, `setup_acquisition`, `set_frame_format`, `start_acquisition`, `stop_acquisition`, `clear_acquisition`, `wait_for_frame`, `get_frames_status`, `read_multiple_images`, `get_data_dimensions`, `get_grabber_attribute_value`, `get_device_info` y `close`, más los atributos de clase `Error` y `TimeoutError` (`IMAQError` e `IMAQTimeoutError`), para capturar los errores sin importar pylablib.
+
+`CobraDriver(*, open_grabber=None, list_grabbers=None, command_timeout_s=2.0)`: por defecto abre `IMAQCamera` y lista con `IMAQ.list_cameras()`; las pruebas le pasan un grabber falso. La propiedad `grabber` expone el grabber abierto, solo para diagnóstico (`test_hardware.py`). `SimulatedDriver(model=None, *, clock=None, seed=None, lines_per_frame=100, max_buffer_frames=…, copy_s_per_block=0.0)`.
 
 #### Excepciones
 
