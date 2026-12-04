@@ -2,5 +2,10 @@
 .spyproject
 .venv
 .ruff_cache
+.pytest_cache
 .ipynb_checkpoints
+.claude/
+_avast_/
+data/
+*.partial
 nul
