@@ -204,7 +204,8 @@ tests/acquisition/
 ├── test_runner.py       SimulatedDriver + VirtualClock: reintentos, pérdidas (OVERWRITE), STALL, COMMAND_ERR, cancelación, fondo por parámetros, restauración
 ├── test_store.py        .partial, manifiesto atómico, nombres de carpeta, PermissionError simulado
 ├── test_loading.py      Ida y vuelta: medición simulada → load_measurement → mismos picos; xarray; medición cortada
-└── test_session.py      pytest-qt: estados, aviso de fondo, señales (F3c)
+├── test_session.py      pytest-qt: estados, aviso de fondo, señales, importación diferida (F3c)
+└── test_views.py        pytest-qt offscreen: ConfigView, BackgroundPrompt, ProgressView, SummaryView (F3c)
 scripts/measure.py       Medición sin interfaz desde un preset
 scripts/presets/         Presets de ejemplo (barrido-espejo, barrido-rapido)
 notebooks/ejemplo_load_measurement.py   Mide con el simulador y lee con load_measurement()
@@ -634,6 +635,10 @@ Reglas de transición:
 | Implementación de F2, con los desvíos detallados en cada sección: `PlanIssue` con `field` y el código `CFG`; V4 como aviso con `cap_us`; V11 como aviso con la confirmación en `run()`; tipos del plan y del resumen ampliados (`TakeStatus.FAILED`, `session_background`, `error`); cancelación previa a la carpeta como resumen con `folder=None`; `clock` en `MeasurementRunner`; posiciones de tomas guardadas en `Measurement`; grilla de `to_xarray()` con el `lpp` pedido; `preferences.py`; sin `MemoryStore`. Decidido en F2 | Lo que la SDS dejaba abierto o no se podía implementar tal cual: el reloj virtual de las pruebas no es `perf_counter`; la vista necesita saber qué campo marcar; con el `lpp` efectivo la grilla sería diagonal; la sesión necesita el fondo que va a `set_background()`; y una toma salteada deja huecos en los índices. Las pruebas usan `Hdf5Store` en una carpeta temporal porque es rápido y prueba el formato real |
 | Durante la medición, el logger `hfoct` baja a `INFO` si estaba más alto, y vuelve a su nivel al terminar. Decidido en F2 | Sin eso, `measurement.log` quedaría vacío en un script que no configuró el registro |
 | La transformada se procesa en porciones de 1000 líneas, y una cola menor que 100 líneas se suma a la porción anterior. Decidido en F2 | Así `"frame_mean"` ve las mismas ventanas que sobre la toma entera, y la transformada guardada coincide con la que se recalcula en una notebook |
+| Importación diferida por PEP 562 para `AcquisitionSession` y `MeasurementView` en `acquisition/__init__.py`. Decidido en F3c | Permite importar `hfoct.acquisition` desde scripts y notebooks sin cargar `PySide6` |
+| `AcquisitionSession.finished` se emite siempre al terminar `start()`, incluso con `folder=None` si falla el setup o se cancela antes de crear la carpeta. Decidido en F3c | La vista y el cierre asíncrono de la Aplicación tienen una única señal de término por cada `start()` |
+| Referencias débiles a `QObject` en `_SessionListener` / `_MeasurementWorker` y métodos ligados (sin *lambdas* que capturen `self`) en `views.py`. Decidido en F3c | Evita ciclos de referencia que el recolector cíclico de Python podría liberar desde otro hilo en Windows |
+| La tabla del plan en `ConfigView` muestra como máximo `MAX_TABLE_ROWS = 2000` filas y usa `ask_user` para confirmaciones. Decidido en F3c | Mantiene fluida la interfaz en barridos enormes y permite responder confirmaciones desde las pruebas sin diálogos modales |
 
 ### Temas abiertos
 
