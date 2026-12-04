@@ -1,12 +1,18 @@
-"""Tests of the logging setup and of the F0 entry point."""
+"""Tests of the logging setup and of the application entry point."""
 
+import io
 import logging
+import subprocess
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from PySide6.QtCore import QTimer
 
 from hfoct.__main__ import main
+from hfoct.app import MainWindow
+from hfoct.app import window as window_module
 from hfoct.app.log_setup import LOG_FILE_NAME, configure_logging, default_log_dir
 
 
@@ -54,11 +60,55 @@ def test_default_dir_is_under_user_data(user_data: Path) -> None:
     assert default_log_dir() == user_data / "hfoct" / "logs"
 
 
-def test_main_with_sim_exits_cleanly(
-    user_data: Path, caplog: pytest.LogCaptureFixture
+def test_console_encoding_tolerates_cp1252(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``hfoct --sim`` logs the F4 notice and returns 0."""
-    with caplog.at_level(logging.INFO):
-        assert main(["--sim"]) == 0
-    assert "F4" in caplog.text
+    """Legacy cp1252 stderr keeps accents and replaces unencodable symbols."""
+    buffer = io.BytesIO()
+    wrapper = io.TextIOWrapper(buffer, encoding="cp1252")
+    monkeypatch.setattr(sys, "stderr", wrapper)
+    configure_logging(tmp_path / "logs")
+    logging.getLogger("hfoct.test").info("Medición: 100 µs → 200 µs — ok")
+    for handler in logging.getLogger().handlers:
+        handler.flush()
+    wrapper.flush()
+    text = buffer.getvalue().decode("cp1252")
+    assert "Medición: 100 µs" in text
+    assert "?" in text
+
+
+def test_main_with_sim_exits_cleanly(
+    user_data: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``hfoct --sim`` starts MainWindow offscreen, logs, closes and returns 0."""
+    prefs_file = tmp_path / "config" / "preferences.json"
+    monkeypatch.setattr(window_module, "qt_preferences_path", lambda: prefs_file)
+    original_show = MainWindow.show
+
+    def show_and_close(self: MainWindow) -> None:
+        original_show(self)
+        QTimer.singleShot(150, self.close)
+
+    monkeypatch.setattr(MainWindow, "show", show_and_close)
+    assert main(["--sim"]) == 0
     assert (user_data / "hfoct" / "logs" / LOG_FILE_NAME).exists()
+    assert prefs_file.is_file()
+
+
+def test_import_app_without_qt() -> None:
+    """Importing hfoct.app and running ``--version`` leave PySide6 unloaded."""
+    code = (
+        "import sys, hfoct.app; "
+        "assert 'PySide6' not in sys.modules, 'PySide6 importado'"
+    )
+    res = subprocess.run([sys.executable, "-c", code], check=False, timeout=60)
+    assert res.returncode == 0
+    ver = subprocess.run(
+        [sys.executable, "-m", "hfoct", "--version"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert ver.returncode == 0
+    assert "hfoct" in ver.stdout
