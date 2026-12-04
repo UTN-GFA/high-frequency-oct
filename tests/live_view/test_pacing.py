@@ -60,11 +60,15 @@ def test_reset() -> None:
 
 
 def test_capture_averages_the_blocks() -> None:
-    """n frames give a background of n · L lines with the first settings."""
+    """N frames give a background of N · L lines with the first settings."""
     capture = BackgroundCapture(3)
     frames = [make_frame(seed=i, t0_s=100.0 + i) for i in range(3)]
     progress = [capture.add(frame) for frame in frames]
-    assert progress == [CaptureProgress(1, 3), CaptureProgress(2, 3), CaptureProgress(3, 3)]
+    assert progress == [
+        CaptureProgress(1, 3),
+        CaptureProgress(2, 3),
+        CaptureProgress(3, 3),
+    ]
     assert capture.done
     reference = capture.build(camera_id="sim", n_pixels=2048)
     assert reference.n_lines == 300

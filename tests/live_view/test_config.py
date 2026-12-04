@@ -40,7 +40,12 @@ def test_round_trip_through_json() -> None:
     config = LiveViewConfig(
         refresh_rate_hz=7.5,
         plots=(
-            PlotSlot("t", "transform", row=0, options=TransformOptions(LineChoice.MEAN)),
+            PlotSlot(
+                "t",
+                "transform",
+                row=0,
+                options=TransformOptions(line=LineChoice.MEAN),
+            ),
             PlotSlot("p", "peak_trace", row=1, options=PeakTraceOptions(window_s=12.0)),
             PlotSlot("r", "raw", visible=False),
         ),
