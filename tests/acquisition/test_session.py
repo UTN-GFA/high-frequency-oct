@@ -545,10 +545,13 @@ def test_replans_on_settings_change(
 
 
 def test_import_without_qt() -> None:
-    """Importing hfoct.acquisition does not import PySide6."""
+    """Importing hfoct.acquisition does not import PySide6; Qt classes load lazily."""
     code = (
-        "import sys, hfoct.acquisition; "
-        "assert 'PySide6' not in sys.modules, 'PySide6 importado'"
+        "import sys, hfoct.acquisition as acq; "
+        "assert 'PySide6' not in sys.modules, 'PySide6 importado'; "
+        "from PySide6.QtWidgets import QApplication; "
+        "assert hasattr(acq, 'AcquisitionSession'); "
+        "assert hasattr(acq, 'MeasurementView')"
     )
     result = subprocess.run([sys.executable, "-c", code], check=False, timeout=60)
     assert result.returncode == 0
