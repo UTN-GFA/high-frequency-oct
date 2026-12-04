@@ -462,11 +462,12 @@ class _IoWorker(QObject):
     def connect_camera(self, camera_id: str) -> None:
         if (session := self._live_session()) is None:
             return
+        error_message: str | None = None
         try:
             self._controller.connect(camera_id, session._desired, session._calibration)
         except CommunicationError as error:
             logger.exception("No se pudo conectar a %s", camera_id)
-            session._report(
+            error_message = (
                 f"No se pudo conectar a {camera_id}: {error}. {BOOT_REMINDER}"
             )
         except Exception as error:
@@ -474,9 +475,11 @@ class _IoWorker(QObject):
                 logger.info("Conexión a %s interrumpida por el cierre", camera_id)
                 return
             logger.exception("No se pudo conectar a %s", camera_id)
-            session._report(f"No se pudo conectar a {camera_id}: {error}")
+            error_message = f"No se pudo conectar a {camera_id}: {error}"
         finally:
             session._connect_queued = False
+        if error_message is not None:
+            session._report(error_message)
 
     @Slot()
     def disconnect_camera(self) -> None:
