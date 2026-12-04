@@ -5,7 +5,6 @@ boxes; ``QT_QPA_FONTDIR`` points it to the system fonts. It must be set before
 Qt starts, so it is set at collection time.
 """
 
-import gc
 import os
 import time
 from collections.abc import Iterator
@@ -35,21 +34,6 @@ if _FONT_DIR.is_dir():
 
 L = 100
 """Lines per block of the simulator."""
-
-
-@pytest.fixture(autouse=True)
-def collect_in_main_thread() -> Iterator[None]:
-    """Run the cyclic garbage collector only in the interface thread.
-
-    pyqtgraph items live in reference cycles; if the collector frees them in
-    a worker thread, Qt crashes (access violation). The Application does the
-    same with ``pyqtgraph.util.garbage_collector.GarbageCollector``.
-    """
-    gc.collect()
-    gc.disable()
-    yield
-    gc.enable()
-    gc.collect()
 
 
 # -- synthetic frames (Model tests, without Qt sessions) -----------------------------

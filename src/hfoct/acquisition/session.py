@@ -603,6 +603,16 @@ class AcquisitionSession(QObject):
         if self._shut_down:
             return
         self._shut_down = True
+        for signal in (
+            self._spectrometer.infoChanged,
+            self._spectrometer.settingsChanged,
+            self._processing.processorChanged,
+            self._processing.backgroundChanged,
+        ):
+            try:
+                signal.disconnect(self._replan)
+            except RuntimeError, TypeError:
+                logger.debug("Señal ya desconectada: %s", signal)
         run = self._run
         if run is not None:
             run.request_cancel()
