@@ -1,3 +1,5 @@
+"""Ejemplo: medir con el simulador y leer con ``load_measurement()``."""
+
 # %% [markdown]
 # # Ejemplo: medir con el simulador y leer con `load_measurement()`
 #
@@ -27,6 +29,8 @@ from hfoct.acquisition import (
 from hfoct.processing import ProcessingConfig, Processor
 from hfoct.spectrometer import SimulatedDriver, SpectrometerController
 
+"""Ejemplo: medir con el simulador y leer con ``load_measurement()``."""
+
 # %% [markdown]
 # ## 1. Medir con el simulador
 #
@@ -40,9 +44,11 @@ class TaparBrazo:
     """Apaga las franjas del simulador mientras se capturan los fondos."""
 
     def __init__(self, driver: SimulatedDriver) -> None:
+        """Guardar el driver y su modelo original."""
         self.driver, self.model = driver, driver.model
 
     def ask(self, message: str) -> bool:
+        """Apagar las franjas al tapar y restaurarlas al destapar."""
         print(message)
         tapado = message.startswith("Tapa")
         visibility = 0.0 if tapado else self.model.visibility
@@ -66,6 +72,8 @@ with SpectrometerController(driver) as controller:
     ).run(config, processor=processor)
 print(summary.status, summary.folder)
 
+"""Ejemplo: medir con el simulador y leer con ``load_measurement()``."""
+
 # %% [markdown]
 # ## 2. Abrir la medición
 #
@@ -83,6 +91,8 @@ print(
         for k in ("frequency_hz", "line_time_us_requested", "line_time_us")
     }
 )
+
+"""Ejemplo: medir con el simulador y leer con ``load_measurement()``."""
 
 # %% [markdown]
 # ## 3. Vista `xarray` en grilla
@@ -108,6 +118,8 @@ for frequency in ds.frequency_hz.values:
 ax.set_xlabel("t desde el inicio (ms)")
 ax.set_ylabel("OPD del pico (µm)")
 ax.legend()
+
+"""Ejemplo: medir con el simulador y leer con ``load_measurement()``."""
 
 # %% [markdown]
 # ## 4. Comparar con la OPD del simulador y reprocesar

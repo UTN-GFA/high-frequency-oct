@@ -2,7 +2,7 @@
 name = "high-frequency-oct"
 version = "0.1.0"
 description = "OCT spectrometer control and real-time signal visualization"
-# The README arrives in F5; add `readme = "README.md"` back then.
+readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
     "h5py>=3.15",
@@ -42,6 +42,7 @@ markers = [
 
 [tool.ruff]
 src = ["src", "tests"]
+exclude = ["notebooks/legacy"]
 lint.extend-select = ["PTH", "FLY", "I", "C90", "NPY", "PD", "E", "W", "DOC", "D", "F", "PL"]
 
 [tool.ruff.lint.pydocstyle]
