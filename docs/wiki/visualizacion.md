@@ -185,16 +185,18 @@ src/hfoct/live_view/
 ├── frames.py              LiveFrame, FrameTiming, EdgeSummary, make_live_frame()      (Model)
 ├── pacing.py              Pacer, BackgroundCapture                                    (Model)
 ├── monitor.py             LiveMonitor, LiveStats, RateLimit, Notice, build_notices()  (Model)
-├── buffers.py             PeakTraceBuffer; WaterfallBuffer (entregable 2)             (Model)
+├── buffers.py             PeakTraceBuffer, TraceWindow, YRangeTracker; WaterfallBuffer (entregable 2) (Model)
 ├── draft.py               ProcessingDraft                                             (Model)
-├── worker.py              _LiveViewWorker                                             (ViewModel)
+├── units.py               Conversión nm→µm y formato numérico en español              (Model)
+├── worker.py              _LiveViewWorker, _PreemptionListener                        (ViewModel)
 ├── session.py             LiveViewSession                                             (ViewModel)
 ├── editor.py              ProcessingEditor                                            (ViewModel)
 ├── view.py                LiveView, StatsBar, NoticeBar                               (View)
 ├── processing_panel.py    ProcessingPanel, BackgroundBox, CaptureDialog               (View)
-├── plot_area.py           PlotArea, PlotsDialog                                       (View)
+├── plot_area.py           PlotArea, PlotsDialog, PlotOptionsDialog                    (View)
 └── plots/
-    ├── __init__.py        LivePlot, register_plot(), PLOT_TYPES, options_form()
+    ├── __init__.py        Reexporta LivePlot, register_plot(), PLOT_TYPES y gráficos
+    ├── base.py            LivePlot, register_plot(), PLOT_TYPES, options_form()
     ├── raw.py             RawSpectrumPlot
     ├── transform.py       TransformPlot
     ├── peak_trace.py      PeakTracePlot
@@ -559,6 +561,9 @@ sequenceDiagram
 | Antialiasing apagado por defecto | Duplica el costo de dibujo |
 | Sin escala completa del ADC ni aviso de saturación | El fondo de escala no está verificado (Espectrómetro, A2) |
 | `start_on_connect = False` por defecto | Iniciar es explícito, como hoy. Se puede activar en las preferencias |
+| Importación diferida por PEP 562 en `live_view/__init__.py` | Importar `hfoct.live_view` y usar el Model no carga `PySide6` ni `pyqtgraph` |
+| Preempción directa en `spectrometer.controller` mediante `_PreemptionListener` con referencia débil | Si el hilo de la interfaz está bloqueado, el aviso de preempción llega igual al worker en ≤ 0,2 s sin esperar al bucle de eventos de la GUI |
+| Deshabilitar el recolector cíclico durante la ejecución de pruebas Qt (`conftest.py`) y usar `weak_slot` en los menús | Evita violaciones de acceso en Windows cuando el GC cíclico libera ítems de pyqtgraph con ciclos desde otro hilo |
 
 ### Temas abiertos
 
@@ -577,7 +582,7 @@ sequenceDiagram
 
 ### Interfaces Internas
 
-Se reexportan en `hfoct/live_view/__init__.py`: `LiveViewSession`, `ProcessingEditor`, `LiveView`, `LiveViewConfig`, `PlotSlot`, `PlotOptions` y derivadas, `LineChoice`, `LiveFrame`, `LiveStats`, `RateLimit`, `Notice`, `LivePlot`, `register_plot`, `PLOT_TYPES`, `LiveViewError` y `LiveViewConfigError`.
+Se reexportan en `hfoct/live_view/__init__.py`: `LiveViewSession`, `ProcessingEditor`, `LiveView`, `LiveViewConfig`, `PlotSlot`, `PlotOptions` y derivadas, `PLOT_OPTIONS`, `DEFAULT_PLOTS`, `MAX_ROWS`, `MAX_COLS`, `LineChoice`, `LiveFrame`, `FrameTiming`, `EdgeSummary`, `make_live_frame`, `Pacer`, `BackgroundCapture`, `CaptureProgress`, `LiveMonitor`, `LiveStats`, `RateLimit`, `Notice`, `NoticeAction`, `NoticeKind`, `Severity`, `build_notices`, `PeakTraceBuffer`, `TraceWindow`, `YRangeTracker`, `ProcessingDraft`, `LivePlot`, `register_plot`, `PLOT_TYPES`, `LiveViewError` y `LiveViewConfigError`.
 
 #### `LiveViewSession`: propiedades
 
@@ -697,6 +702,8 @@ class LivePlot(ABC):
 #### Pestaña Vista en vivo
 
 Va en la pestaña *Vista en vivo* de la [ventana principal](arquitectura.md#ventana-principal). El panel del espectrómetro queda a la izquierda; el panel de procesamiento, a la derecha y plegable.
+
+![Captura de la pestaña Vista en vivo con el simulador](img/live_view.png)
 
 ```text
 ┌ Vista en vivo ────────────────────────────────────────────────────────────────────────┐
