@@ -40,6 +40,19 @@ def default_log_dir() -> Path:
     return root / APP_DIR_NAME / "logs"
 
 
+def tolerate_console_encoding() -> None:
+    """Replace characters the console cannot encode instead of failing.
+
+    A Windows console or redirected stream using a legacy code page (cp1252,
+    cp850) cannot encode symbols such as "→" or "—". Setting
+    ``errors="replace"`` avoids ``UnicodeEncodeError`` in ``StreamHandler``
+    while preserving accents supported by the active code page.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+
+
 def configure_logging(
     log_dir: Path | None = None, *, level: int = logging.INFO
 ) -> Path:
@@ -56,6 +69,7 @@ def configure_logging(
         Path of the log file.
 
     """
+    tolerate_console_encoding()
     directory = default_log_dir() if log_dir is None else Path(log_dir)
     directory.mkdir(parents=True, exist_ok=True)
     log_file = directory / LOG_FILE_NAME

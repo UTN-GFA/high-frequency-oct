@@ -464,6 +464,7 @@ El paquete se vuelve instalable: `build-system` con hatchling y el script `hfoct
 | `ltm` mínimo de 25 µs, medido en el laboratorio (decidido el 2026-11-27) | El manual admite 22 µs, pero el equipo da error con menos de 25. La API anterior recortaba a 25 en silencio, así que es probable que nunca se haya aplicado 22 µs |
 | Fondo de referencia sin persistir (decidido el 2026-11-27) | Depende de la alineación del día. Solo se recuerda `capture_blocks` |
 | Conexión automática solo con `--sim` (decidido el 2026-11-27) | Con el equipo real, conectar lo ocupa; con el simulador, ahorra un paso |
+| Implementación de F4 (`hfoct.app` y `__main__.py`): `GarbageCollector` de pyqtgraph en el hilo principal, descarte por sección en `AppPreferences`, `tolerate_console_encoding()` en `log_setup.py` y `live_view.stop()` antes de `acquisition.cancel()` en `closeEvent` | Evita violaciones de acceso en Windows por GC desde hilos secundarios, conserva las secciones válidas si una sección de `preferences.json` está corrupta, evita `UnicodeEncodeError` en consolas cp1252 y garantiza que la vista en vivo no vuelva a reservar al cerrarse durante una medición |
 
 ## Temas abiertos
 
