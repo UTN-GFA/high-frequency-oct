@@ -62,9 +62,8 @@ from hfoct.acquisition.runner import (
 from hfoct.acquisition.store import Hdf5Store, MeasurementStore
 
 if TYPE_CHECKING:
-    from hfoct.acquisition.views import MeasurementView
-
     from hfoct.acquisition.session import AcquisitionSession
+    from hfoct.acquisition.views import MeasurementView
 
 # Qt classes, imported on first access: name -> module.
 _LAZY = {

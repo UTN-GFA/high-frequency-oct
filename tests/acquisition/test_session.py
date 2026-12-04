@@ -61,9 +61,7 @@ def driver(clock: VirtualClock, model: SimulationModel) -> GatedDriver:
 
 
 @pytest.fixture
-def spectrometer(
-    qtbot: QtBot, driver: GatedDriver
-) -> Iterator[SpectrometerSession]:
+def spectrometer(qtbot: QtBot, driver: GatedDriver) -> Iterator[SpectrometerSession]:
     """A spectrometer session connected to the simulator."""
     spectrometer = SpectrometerSession(driver)
     connect_session(qtbot, spectrometer)

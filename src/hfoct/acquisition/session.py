@@ -417,9 +417,7 @@ class AcquisitionSession(QObject):
 
         """
         name = _preset_name(name)
-        path = preset_files.save_preset(
-            self._config, name, directory=self._presets_dir
-        )
+        path = preset_files.save_preset(self._config, name, directory=self._presets_dir)
         self._refresh_presets()
         return path
 
