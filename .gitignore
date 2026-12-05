@@ -7,5 +7,7 @@
 .claude/
 _avast_/
 data/
+dist/
+build/
 *.partial
 nul
