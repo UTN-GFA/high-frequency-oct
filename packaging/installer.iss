@@ -3,7 +3,7 @@
 ;   iscc /DMyAppVersion=0.1.0 /DDistDir=..\dist\entrypoint.dist packaging\installer.iss
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.0"
+  #define MyAppVersion "0.1.1"
 #endif
 
 #ifndef DistDir
