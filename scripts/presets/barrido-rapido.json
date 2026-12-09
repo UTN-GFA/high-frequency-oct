@@ -1,0 +1,60 @@
+{
+ "format": "hfoct.acquisition.preset",
+ "format_version": 1,
+ "saved_at": "2026-12-03T18:59:48.324846-03:00",
+ "config": {
+  "name": "barrido-rapido",
+  "description": "Barrido corto para probar con el simulador",
+  "operator": "",
+  "sweep": {
+   "kind": "frequency_grid",
+   "frequencies_hz": [
+    100.0,
+    500.0,
+    1000.0,
+    2000.0
+   ],
+   "lines_per_period": [
+    16.0
+   ]
+  },
+  "line_time_rounding": "nearest",
+  "integration": {
+   "kind": "fixed",
+   "integration_time_us": 20
+  },
+  "length": {
+   "kind": "lines",
+   "n_lines": 400
+  },
+  "repetitions": 2,
+  "order": "consecutive",
+  "gain": null,
+  "offset": null,
+  "settle_s": 0.0,
+  "save": {
+   "raw": true,
+   "peaks": true,
+   "spectra": false,
+   "spectra_dtype": "float32",
+   "compression": "none",
+   "gzip_level": 1
+  },
+  "processing_timing": "after_take",
+  "background": {
+   "capture": true,
+   "lines": 500,
+   "max_duration_s": 2.0,
+   "reuse_session": true,
+   "save_lines": true
+  },
+  "errors": {
+   "retries": 2,
+   "retry_delay_s": 1.0,
+   "after_retries": "skip",
+   "accept_lost_lines": false
+  },
+  "rate_tolerance": 0.01,
+  "restore_settings": true
+ }
+}

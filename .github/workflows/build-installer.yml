@@ -1,0 +1,149 @@
+name: Build Windows Installer (Nuitka)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-installer:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.14"
+          enable-cache: true
+
+      - name: Install runtime dependencies
+        run: uv sync --no-dev
+
+      - name: Install Nuitka
+        run: uv pip install --upgrade nuitka ordered-set
+
+      - name: Restore Nuitka compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/Nuitka/Nuitka/Cache
+          key: nuitka-win-py314-${{ hashFiles('uv.lock', '.github/workflows/build-installer.yml') }}
+          restore-keys: |
+            nuitka-win-py314-
+
+      - name: Read application version
+        id: meta
+        shell: pwsh
+        run: |
+          $version = (uv run python -c "from hfoct import __version__; print(__version__)").Trim()
+          Write-Output "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Building hfoct $version"
+
+      - name: Compile standalone application with Nuitka
+        shell: pwsh
+        run: |
+          uv run python -m nuitka `
+            --standalone `
+            --lto=no `
+            --assume-yes-for-downloads `
+            --enable-plugin=pyside6 `
+            --windows-console-mode=attach `
+            --include-package=hfoct `
+            --include-package-data=hfoct `
+            --include-package=pylablib.devices.IMAQ `
+            --nofollow-import-to=matplotlib,xarray,scipy.integrate,scipy.stats,spyder_kernels,pytest,IPython,tkinter `
+            --output-dir=dist `
+            --output-filename=hfoct.exe `
+            --company-name="high-frequency-oct" `
+            --product-name="hfoct" `
+            --file-version="${{ steps.meta.outputs.version }}" `
+            --product-version="${{ steps.meta.outputs.version }}" `
+            --file-description="OCT spectrometer control and real-time signal visualization" `
+            packaging/entrypoint.py
+
+      - name: Smoke test compiled executable
+        shell: pwsh
+        run: |
+          function Read-TrimmedFile([string]$Path) {
+            if (-not (Test-Path $Path)) { return "" }
+            $raw = Get-Content $Path -Raw
+            if ($null -eq $raw) { return "" }
+            return $raw.Trim()
+          }
+
+          if (-not (Test-Path ".\dist\entrypoint.dist\hfoct\spectrometer\data\default_calibration.json")) {
+            Write-Error "Missing bundled default_calibration.json"
+            exit 1
+          }
+          $p = Start-Process -FilePath ".\dist\entrypoint.dist\hfoct.exe" `
+            -ArgumentList "--version" `
+            -RedirectStandardOutput "dist\ver.txt" `
+            -RedirectStandardError "dist\ver_err.txt" `
+            -Wait -PassThru
+          $out = Read-TrimmedFile "dist\ver.txt"
+          Write-Host "Version ExitCode=$($p.ExitCode) Output=$out"
+          Remove-Item "dist\ver.txt", "dist\ver_err.txt" -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+          if ($out -and $out -notmatch "${{ steps.meta.outputs.version }}") {
+            Write-Error "Unexpected --version output: $out"
+            exit 1
+          }
+
+          $env:HFOCT_SMOKE_OUT = "dist\smoke_report.txt"
+          $s = Start-Process -FilePath ".\dist\entrypoint.dist\hfoct.exe" `
+            -ArgumentList "--smoke-test" `
+            -RedirectStandardOutput "dist\smoke.txt" `
+            -RedirectStandardError "dist\smoke_err.txt" `
+            -Wait -PassThru
+          $report = Read-TrimmedFile "dist\smoke_report.txt"
+          $sout = Read-TrimmedFile "dist\smoke.txt"
+          $serr = Read-TrimmedFile "dist\smoke_err.txt"
+          $combined = if ($report) { $report } else { $sout }
+          Write-Host "SmokeTest ExitCode=$($s.ExitCode)"
+          if ($combined) { Write-Host $combined }
+          if ($serr) { Write-Host $serr }
+          Remove-Item "dist\smoke.txt", "dist\smoke_err.txt", "dist\smoke_report.txt" -ErrorAction SilentlyContinue
+          if ($s.ExitCode -ne 0) { exit $s.ExitCode }
+          if ($combined -notmatch "smoke-test ok") {
+            Write-Error "Smoke test did not report success"
+            exit 1
+          }
+
+      - name: Build Windows installer with Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            $candidate = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (Test-Path $candidate) {
+              $iscc = $candidate
+            } else {
+              choco install innosetup -y --no-progress
+              $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            }
+          }
+          & $iscc `
+            "/DMyAppVersion=${{ steps.meta.outputs.version }}" `
+            "/DDistDir=..\dist\entrypoint.dist" `
+            packaging\installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hfoct-${{ steps.meta.outputs.version }}-windows-installer
+          path: dist/hfoct-${{ steps.meta.outputs.version }}-setup.exe
+          if-no-files-found: error
+
+      - name: Attach installer to GitHub Release (on tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/hfoct-${{ steps.meta.outputs.version }}-setup.exe
+          generate_release_notes: true
